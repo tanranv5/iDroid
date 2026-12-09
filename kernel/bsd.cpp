@@ -44,6 +44,7 @@ Sys sysctl(Ctx& c, const uint64_t* a);
 Sys sysctlbyname(Ctx& c, const uint64_t* a);
 Sys proc_info(Ctx& c, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
+bool net_call(int n, const uint64_t* a, Sys* out);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
@@ -1504,6 +1505,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_proc_info_extended_id: return proc_info_extended_id(c, a);
     default: {
       Sys r;
+      if (net_call(n, a, &r)) return r;
       if (fs_call(c, n, a, &r)) return r;
       if (misc_call(c, n, a, &r)) return r;
       ILOG(kMissing, "bsd %s (%d)", bsd_name(n), n);

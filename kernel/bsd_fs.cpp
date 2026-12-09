@@ -8,11 +8,9 @@
 #include <poll.h>
 #include <dirent.h>
 #include <fcntl.h>
-#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/time.h>
@@ -677,68 +675,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok(static_cast<uint64_t>(fds[0]), static_cast<uint64_t>(fds[1]));
       return true;
     }
-    case B_socket: {
-      // Only the kernel event socket (PF_SYSTEM, SOCK_RAW, SYSPROTO_EVENT): a descriptor
-      // that never has an event to read. configd's KernelEventMonitor needs it to exist.
-      if (static_cast<int>(a[0]) == 32 && static_cast<int>(a[2]) == 1) {
-        *out = host(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
-        return true;
-      }
-      if (static_cast<int>(a[0]) == 32 && static_cast<int>(a[2]) == 2) {
-        // A kernel control socket (SYSPROTO_CONTROL: network agents, ...): no control
-        // answers here. One end of a datagram pair whose other end, kept open out of the
-        // guest's way, is never read: connects and sends succeed, nothing ever arrives.
-        int fds[2];
-        if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, fds) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-        int keep = fcntl(fds[1], F_DUPFD_CLOEXEC, 900);
-        close(fds[1]);
-        if (keep < 0) { close(fds[0]); *out = Sys::fail(d::EMFILE_); return true; }
-        ILOG(kMissing, "socket: kernel control (inert) -> fd %d", fds[0]);
-        *out = Sys::ok(static_cast<uint64_t>(fds[0]));
-        return true;
-      }
-      ILOG(kMissing, "socket domain %d type %d protocol %d", static_cast<int>(a[0]), static_cast<int>(a[1]),
-           static_cast<int>(a[2]));
-      *out = Sys::fail(d::EAFNOSUPPORT_);
-      return true;
-    }
-    case B_connect: case B_connect_nocancel: {
-      // (fd, sockaddr*, len): only to a kernel control (sockaddr_ctl, AF_SYSTEM).
-      uint8_t family = a[1] ? gp<uint8_t>(a[1])[1] : 0;
-      if (family == 32) { *out = Sys::ok(); return true; }
-      ILOG(kMissing, "connect family %d", family);
-      *out = Sys::fail(d::EAFNOSUPPORT_);
-      return true;
-    }
-    case B_sendto: case B_sendto_nocancel:  // (fd, buf, len, flags, to, tolen): connected sockets only
-      *out = host(send(static_cast<int>(a[0]), gp<void>(a[1]), a[2], MSG_NOSIGNAL | MSG_DONTWAIT));
-      return true;
-    case B_recvfrom: case B_recvfrom_nocancel: {  // (fd, buf, len, flags, from, fromlen*)
-      int rflags = (a[3] & 0x80) ? MSG_DONTWAIT : 0;
-      ssize_t r = recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], rflags);
-      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
-        r = recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], rflags);
-      *out = host(r);
-      if (a[5]) memset(gp<void>(a[5]), 0, 4);
-      return true;
-    }
-    case B_getsockopt: {
-      // (fd, level, name, value, len*): zeroes of the size asked for.
-      uint32_t len = 0;
-      if (a[4]) memcpy(&len, gp<void>(a[4]), 4);
-      if (len > 4096) len = 4096;
-      if (a[3] && len) memset(gp<void>(a[3]), 0, len);
-      ILOG(kMissing, "getsockopt level %d name %#x: zeroes", static_cast<int>(a[1]), static_cast<int>(a[2]));
-      *out = Sys::ok();
-      return true;
-    }
-    case B_setsockopt:
-      // (fd, level, name, value, len). The only sockets are host socketpairs and the
-      // event descriptor: SOL_SOCKET options (buffer sizes, NOSIGPIPE, ...) are advisory.
-      if (static_cast<int>(a[1]) != 0xffff)
-        ILOG(kMissing, "setsockopt level %d name %#x", static_cast<int>(a[1]), static_cast<int>(a[2]));
-      *out = Sys::ok();
-      return true;
     case B_poll: case B_poll_nocancel: {
       // (struct pollfd*, nfds, timeout ms): the layout and the low event bits are Linux's.
       uint32_t nfds = static_cast<uint32_t>(a[1]);
@@ -799,14 +735,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         }
       }
       *out = Sys::ok(static_cast<uint64_t>(ready));
-      return true;
-    }
-    case B_socketpair: {
-      int fds[2];
-      int dom = static_cast<int>(a[0]) == 1 ? AF_UNIX : static_cast<int>(a[0]);
-      if (socketpair(dom, static_cast<int>(a[1]), static_cast<int>(a[2]), fds) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-      memcpy(gp<uint8_t>(a[3]), fds, 8);
-      *out = Sys::ok();
       return true;
     }
     case B_flock: *out = host(flock(static_cast<int>(a[0]), static_cast<int>(a[1]))); return true;

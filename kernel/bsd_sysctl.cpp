@@ -13,6 +13,7 @@
 #include "trap.h"
 
 namespace idroid::trap {
+Sys resolve4(const uint64_t* a);
 namespace {
 
 namespace d = idroid::darwin;
@@ -282,6 +283,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
   }
   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
     Dyn& dv = g_dyn[name[0] - kDynBase];
+    if (!strcmp(dv.name, "net.idroid.resolve4")) return resolve4(a);
     if (a[4]) {
       dv.len = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
       memcpy(dv.val, reinterpret_cast<void*>(a[4]), dv.len);
@@ -309,6 +311,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
 Sys sysctlbyname(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
   const char* nm = reinterpret_cast<const char*>(a[0]);
+  if (a[1] == sizeof("net.idroid.resolve4") - 1 && !memcmp(nm, "net.idroid.resolve4", a[1])) return resolve4(a);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
     Dyn* dv = dyn_find(nm, a[1]);

@@ -62,3 +62,50 @@ func TestEnsureOwnJobsNoCache(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDNSJob(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	daemon := filepath.Join(root, "usr/libexec/idroid-dns")
+	for _, file := range []string{cache, daemon} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const service = "com.apple.dnssd.service"
+	const control = "com.apple.mDNSResponder.control"
+	mdns := map[string]any{"MachServices": map[string]any{service: true, control: true}}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{mdnsJobKey: mdns}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []bool{true, true, false} {
+		if !installed {
+			if err := os.Remove(daemon); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ensureOwnJobs(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		jobs := doc["LaunchDaemons"].(map[string]any)
+		services := jobs[mdnsJobKey].(map[string]any)["MachServices"].(map[string]any)
+		job, ok := jobs[dnsJobKey].(map[string]any)
+		if ok != installed || services[control] != true || (services[service] == true) == installed {
+			t.Fatalf("installed=%t: DNS job %#v, mDNS services %#v", installed, job, services)
+		}
+		if installed && job["MachServices"].(map[string]any)[service] != true {
+			t.Fatal("bridge did not claim DNS-SD")
+		}
+	}
+}

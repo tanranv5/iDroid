@@ -77,6 +77,7 @@ To build the app yourself:
 ```sh
 scripts/build.sh            # ikernel                -> build/android/ikernel
 scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
+scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
 scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
 scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
 ```
@@ -185,7 +186,7 @@ where logs are within reach and any `ikernel` option can be given:
 | Option | |
 | --- | --- |
 | `--log trap,missing,load,vm,path,enter,caller,frames` | what to trace: every trap, unimplemented calls, images, memory, paths, trap entries, callers' stacks; `frames`: once a second, the swaps the display showed and how long each waited |
-| `--only PROG,…` | trace only these programs |
+| `--only PROG,…` | limit detailed tracing, probes and `--guest-env` to these programs |
 | `--guest-env K=V` | adds to the environment of the traced programs (`OS_ACTIVITY_DT_MODE=1` sends os_log to stderr) |
 | `--probe ADDR[:HITS[:REG:OFF]]`, `--poke ADDR=INSN` | log registers at a guest address; patch an instruction |
 | `--panel-port N` | the panel link's port (0: none) |
@@ -195,6 +196,14 @@ where logs are within reach and any `ikernel` option can be given:
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
 program named in `files/ikernel.run` runs instead of launchd.
+
+**Guest networking** uses Android sockets and the app’s network access. Guest apps and
+background services can make outbound connections. The optional `idroid-dns` daemon
+answers Network.framework address lookups through Android’s resolver (IPv4 only).
+Network.framework sees a single interface. Network changes are not signalled yet.
+WebKit Networking falls back to TCP for HTTPS. Its IPv4 UDP port 443 attempts via
+`connectx` return `ENETUNREACH` because QUIC path migration requires NECP flow
+registrations that the kernel does not yet provide.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames

@@ -425,9 +425,10 @@ func pruneLaunchdDoc(doc map[string]any) {
 	}
 }
 
-// iDroid's own daemons, which launchd takes from the job cache like the firmware's: the app
-// installer (guest/installer; the app puts its program into the root at every boot).
+// GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
+const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
+const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func installerJob() map[string]any {
 	return map[string]any{
@@ -461,7 +462,27 @@ func ensureOwnJobs(root string) error {
 		return fmt.Errorf("launchd.plist has no LaunchDaemons")
 	}
 	want := installerJob()
-	if reflect.DeepEqual(lds[installerJobKey], want) {
+	changed := !reflect.DeepEqual(lds[installerJobKey], want)
+	mdns, _ := lds[mdnsJobKey].(map[string]any)
+	services, _ := mdns["MachServices"].(map[string]any)
+	const service = "com.apple.dnssd.service"
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+	if err == nil && services != nil {
+		job := map[string]any{
+			"Label":            "dev.idroid.dns",
+			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
+			"UserName":         "mobile",
+			"MachServices":     map[string]any{service: true},
+		}
+		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
+		delete(services, service)
+		lds[dnsJobKey] = job
+	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
+		delete(lds, dnsJobKey)
+		services[service] = true
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
 	lds[installerJobKey] = want

@@ -21,9 +21,8 @@ import java.util.zip.ZipFile;
  * This project's own files for iOS's side that the package carries as assets and puts into
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
- * from a computer, and the app installer's daemon (guest/installer, scripts/build-installer.sh;
- * scripts/install-installer.sh), with its launchd job; and the managed preference for an
- * 8-bit framebuffer, in a Data volume made without it.
+ * from a computer, and the installer and DNS daemons with their launchd jobs; and the
+ * managed preference for an 8-bit framebuffer, in a Data volume made without it.
  */
 final class GuestFiles {
     private static final String TAG = "iDroid";
@@ -32,7 +31,7 @@ final class GuestFiles {
 
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-        if (copy(c, "assets/installer/", new File(root, "usr/libexec")) > 0) installerJob(c, root);
+        if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
         shallowFramebuffer(root);
         disableDictation(root);
     }
@@ -84,19 +83,18 @@ final class GuestFiles {
         }
     }
 
-    /**
-     * The installer daemon's job in launchd's job cache, where it is not (`fwprep job`, the
-     * one place that writes the cache: a firmware install makes it again from the firmware's).
-     */
-    private static void installerJob(Context c, File root) {
+    // fwprep owns the job cache, which a firmware install replaces.
+    private static void daemonJobs(Context c, File root) {
         File cache = new File(root, "System/Library/xpc/launchd.plist");
         try {
             // A binary plist keeps its strings as they are: the label is in it once the job is.
             byte[] all = readAll(cache);
-            if (new String(all, java.nio.charset.StandardCharsets.ISO_8859_1).contains("dev.idroid.installd")) return;
+            String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
+            if (jobs.contains("dev.idroid.installd") &&
+                    jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
-                Log.w(TAG, "no fwprep in this build: no app installer");
+                Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
             Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
@@ -106,7 +104,7 @@ final class GuestFiles {
             if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) p.destroy();
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
         } catch (IOException e) {
-            Log.w(TAG, "cannot add the installer's job", e);
+            Log.w(TAG, "cannot register guest daemons", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
