@@ -10,11 +10,14 @@ namespace idroid::vm {
 
 inline constexpr uint64_t kPage = 0x4000;
 inline constexpr uint64_t kGuestLo = 0x100000000ull;    // 4 GiB: end of __PAGEZERO
-inline constexpr uint64_t kGuestHi = 0x1000000000ull;   // 64 GiB: includes the commpages
+// WebKit needs a contiguous 32 GiB mmap for Gigacage. The fixed 34–50 GiB
+// reservation splits the address space below the commpages.
+inline constexpr uint64_t kGuestHi = 0x1800000000ull;   // 96 GiB
 inline constexpr uint64_t kSharedRegionBase = 0x180000000ull;
 inline constexpr uint64_t kCommpage = 0xFFFFFC000ull;
 inline constexpr uint64_t kCommpageRo = 0xFFFFF4000ull;
-inline constexpr uint64_t kNestingStart = 0xFC0000000ull;  // nothing is allocated above
+inline constexpr uint64_t kNestingStart = 0xFC0000000ull;
+inline constexpr uint64_t kNestingEnd = 0x1000000000ull;
 // iOS user ranges (CONFIG_MAP_RANGES): allocations tagged with a heap VM tag
 // (malloc's small/large/tiny/..., IOSurface, CoreGraphics, ...) go to the heap range;
 // everything else to the default range. vm.malloc_ranges reports the holes.

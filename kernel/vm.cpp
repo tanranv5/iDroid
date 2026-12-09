@@ -135,8 +135,8 @@ void reserve_all() {
   if (r != reinterpret_cast<void*>(kGuestLo))
     fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
           (unsigned long long)kGuestHi, strerror(errno));
-  // Nothing is handed out above the commpage nesting area.
-  set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  // Keep the commpage nesting area out of the allocator.
+  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
 }
 
 void reset() {
@@ -144,8 +144,8 @@ void reset() {
   mmap(reinterpret_cast<void*>(kGuestLo), kGuestHi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
-  set_range(0, (kNestingStart - kGuestLo) / kPage, false);
-  set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  set_range(0, kPages, false);
+  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   g_alloc_cur = 0;
   g_heap_cur = 0;
   g_lock.clear();
@@ -160,8 +160,7 @@ void reset_keeping(const Range* kept, int nkept) {
         mmap(reinterpret_cast<void*>(cur), kept[i].lo - cur, PROT_NONE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
       }
-      uint64_t clr_hi = kept[i].lo < kNestingStart ? kept[i].lo : kNestingStart;
-      if (clr_hi > cur) set_range((cur - kGuestLo) / kPage, (clr_hi - cur) / kPage, false);
+      set_range((cur - kGuestLo) / kPage, (kept[i].lo - cur) / kPage, false);
     }
     if (kept[i].hi > cur) cur = kept[i].hi;
   }
@@ -170,13 +169,12 @@ void reset_keeping(const Range* kept, int nkept) {
       mmap(reinterpret_cast<void*>(cur), kGuestHi - cur, PROT_NONE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
     }
-    if (cur < kNestingStart)
-      set_range((cur - kGuestLo) / kPage, (kNestingStart - cur) / kPage, false);
+    set_range((cur - kGuestLo) / kPage, (kGuestHi - cur) / kPage, false);
   }
   g_alloc_cur = 0;
   g_heap_cur = 0;
   g_lock.clear();
-  set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   for (int i = 0; i < nkept; ++i)
     set_range((kept[i].lo - kGuestLo) / kPage, (kept[i].hi - kept[i].lo) / kPage, true);
 }
@@ -246,7 +244,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
     return UINT64_MAX;
   };
   uint64_t h = hint < kGuestLo ? 0 : (round_down(hint) - kGuestLo) / kPage;
-  uint64_t top = (kNestingStart - kGuestLo) / kPage;
+  uint64_t top = kPages;
   uint64_t* cur = hint == kAllocHint ? &g_alloc_cur : (hint == kHeapRangeLo ? &g_heap_cur : nullptr);
   // Keep default-range allocations in [kAllocHint, kDefaultRangeEnd) before spilling above,
   // and heap-range allocations in [kHeapRangeLo, kHeapRangeHi) before spilling.

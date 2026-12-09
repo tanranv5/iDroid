@@ -17,6 +17,7 @@
 
 #include "commpage.h"
 #include "gpu.h"
+#include "iosurface.h"
 #include "lock.h"
 #include "log.h"
 #include "memobj.h"
@@ -70,7 +71,7 @@ struct Port {
   // Preserved atomically across LIFO port reuse: a thread waking from shm::wait(&seq)
   // may still touch seq/waiters after this slot is recycled.
   std::atomic<uint32_t> seq;      // bumped on every arrival (shared futex)
-  std::atomic<uint32_t> waiters;  // threads currently blocked in receive() on &seq
+  std::atomic<uint32_t> waiters;  // receivers and semaphore waiters on &seq
   bool used;
   bool alive;
   Kind kind;
@@ -457,7 +458,8 @@ void kill_port(uint32_t id, bool wake_self = true);
 // its own to them): the port goes with its last send right.
 bool handle_object(mig::Kobj k) {
   return k == mig::Kobj::kIoObject || k == mig::Kobj::kIoIterator || k == mig::Kobj::kIoConnect ||
-         k == mig::Kobj::kIoMain || k == mig::Kobj::kMemEntry || k == mig::Kobj::kVoucher;
+         k == mig::Kobj::kIoMain || k == mig::Kobj::kMemEntry || k == mig::Kobj::kIoSurface ||
+         k == mig::Kobj::kVoucher;
 }
 
 void drop_send(uint32_t id) {
@@ -472,6 +474,7 @@ void drop_send(uint32_t id) {
     }
     if (p.used && p.kind == Kind::kKobj && handle_object(p.kobj)) {
       if (p.kobj == mig::Kobj::kMemEntry && p.alive) memobj::port_gone(p.kobj_data);
+      if (p.kobj == mig::Kobj::kIoSurface && p.alive) iosurface::port_gone(static_cast<uint32_t>(p.kobj_data));
       // A shared event's port of the GPU's: its name goes with it.
       if (p.kobj == mig::Kobj::kIoConnect && p.alive && (p.kobj_data & gpu::kEventPortTag))
         gpu::event_port_gone(p.kobj_data & ~gpu::kEventPortTag);
@@ -1539,6 +1542,67 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
   return p.kobj;
 }
 
+// WebKit passes semaphore send rights between WebContent and the GPU process.
+// Keep the count on their shared port and use its normal wait and death notifications.
+uint32_t semaphore_create(int32_t value) {
+  return kobject_port(mig::Kobj::kSemaphore, value);
+}
+
+static Port* semaphore_port(uint32_t name) {
+  Entry* e = entry(name);
+  if (!e || !e->send_urefs || e->port == kDead) return nullptr;
+  Port& p = g->ports[e->port];
+  return p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
+}
+
+uint64_t semaphore_destroy(uint32_t name) {
+  {
+    IpcHold h;
+    Port* p = semaphore_port(name);
+    if (!p || p->owner_task != g_task) return 15;
+    kill_port(p - g->ports);
+  }
+  port_deallocate(name);  // the request moves the caller's send right
+  return 0;
+}
+
+uint64_t semaphore_signal(uint32_t name, bool all) {
+  IpcHold h;
+  Port* p = semaphore_port(name);
+  if (!p) return 15;  // KERN_INVALID_NAME
+  p->kobj_data += all ? p->waiters.load() : 1;
+  wake(p - g->ports);
+  return 0;
+}
+
+uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+  auto now = [] {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000ll + t.tv_nsec;
+  };
+  int64_t deadline = timeout_ns < 0 ? 0 : now() + timeout_ns;
+  while (true) {
+    Port* p;
+    uint32_t seq;
+    int64_t left = -1;
+    {
+      IpcHold h;
+      p = semaphore_port(name);
+      if (!p) return 15;
+      if (p->kobj_data) {
+        --p->kobj_data;
+        return 0;
+      }
+      if (timeout_ns >= 0 && (left = deadline - now()) <= 0) return 49;
+      seq = p->seq.load();
+      p->waiters.fetch_add(1);
+    }
+    shm::wait(&p->seq, seq, left);
+    p->waiters.fetch_sub(1);
+  }
+}
+
 uint32_t port_allocate(uint32_t right) {
   IpcHold h;
   if (right == 1) {
@@ -1593,7 +1657,7 @@ int port_destruct(uint32_t name, int32_t srdelta, uint64_t) {
   uint32_t id = e->port;
   e->recv = false;
   kill_port(id);
-  if (!e->send_urefs && !e->sonce) free_name(name);
+  if (!e->send_urefs && !e->sonce && !e->dead_urefs) free_name(name);
   return 0;
 }
 
@@ -1629,6 +1693,23 @@ int port_deallocate(uint32_t name) {
   return 17;
 }
 
+int port_get_refs(int task, uint32_t name, uint32_t right, uint32_t* refs) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used) return 4;
+  Entry* e = entry_in(task, name);
+  if (!e) return 15;
+  // An existing name can lack the requested right. WebKit checks SEND, then DEAD_NAME.
+  switch (right) {
+    case 0: *refs = e->send_urefs; break;
+    case 1: *refs = e->recv; break;
+    case 2: *refs = e->sonce; break;
+    case 3: *refs = e->pset; break;
+    case 4: *refs = e->dead_urefs; break;
+    default: return 17;
+  }
+  return 0;
+}
+
 int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
   IpcHold h;
   Entry* e = entry(name);
@@ -1662,7 +1743,7 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
         if (!e->recv) return 17;
         e->recv = false;
         kill_port(e->port);
-        if (!e->send_urefs && !e->sonce) free_name(name);
+        if (!e->send_urefs && !e->sonce && !e->dead_urefs) free_name(name);
       }
       return 0;
     case 2:  // SEND_ONCE

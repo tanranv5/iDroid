@@ -13,6 +13,7 @@
 #include "log.h"
 #include "signals.h"
 #include "proc.h"
+#include "vm.h"
 
 namespace idroid::trap {
 namespace {
@@ -24,7 +25,7 @@ void log_frames(int tid, const ucontext_t* uc) {
   int n = snprintf(buf, sizeof buf, "[%d]   from %#llx lr %#llx", tid, (unsigned long long)uc->uc_mcontext.pc,
                    (unsigned long long)uc->uc_mcontext.regs[30]);
   uint64_t fp = uc->uc_mcontext.regs[29];
-  for (int i = 0; i < 24 && fp && !(fp & 7) && fp >= 0x100000000ull && fp < 0x1000000000ull; ++i) {
+  for (int i = 0; i < 24 && !(fp & 7) && vm::range_in_guest(fp, 16); ++i) {
     uint64_t f[2];
     memcpy(f, reinterpret_cast<void*>(fp), 16);
     if (f[1] == 0) break;

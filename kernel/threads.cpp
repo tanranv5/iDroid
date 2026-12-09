@@ -342,24 +342,6 @@ void park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
   restart(c, r);
 }
 
-// ---- semaphores ------------------------------------------------------------------
-
-struct Sem {
-  std::atomic<int32_t> count{0};
-  std::atomic<int32_t> waiters{0};
-  bool used = false;
-};
-constexpr int kMaxSems = 8192;
-Sem g_sems[kMaxSems];
-std::atomic<int> g_next_sem{1};
-Lock g_sem_lock;
-
-Sem* sem_of(uint32_t name) {
-  uint64_t i = 0;
-  if (ipc::kobject_of(name, &i) != mig::Kobj::kSemaphore) return nullptr;
-  return i < kMaxSems && g_sems[i].used ? &g_sems[i] : nullptr;
-}
-
 }  // namespace
 
 void workloop_request(uint64_t id, int32_t qos) {
@@ -383,10 +365,6 @@ void reset_after_fork() {
   g_kevent_requested[0].store(false);
   g_kevent_requested[1].store(false);
   threads_retired_reset();
-  for (auto& sm : g_sems)
-    if (sm.used) sm.used = false;
-  g_next_sem.store(1);
-  new (&g_sem_lock) Lock();
 }
 
 void kill_others() {
@@ -444,7 +422,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
 // bsdthread_terminate(stackaddr, size, kthport, sem)
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
   if (a[0] && a[1]) vm::deallocate(a[0], a[1]);
-  if (a[3]) semaphore_signal(static_cast<uint32_t>(a[3]), false);
+  if (a[3]) ipc::semaphore_signal(static_cast<uint32_t>(a[3]), false);
   // The thread is gone: so is its port, and the right libpthread kept for it (a[2]) is
   // released, as XNU does here.
   if (a[2]) {
@@ -490,83 +468,6 @@ trap::Sys workq_kernreturn(trap::Ctx& c, const uint64_t* a) {
     default:
       ILOG(kMissing, "workq_kernreturn op %#x", op);
       return trap::Sys::fail(darwin::ENOTSUP_);
-  }
-}
-
-uint32_t semaphore_create(int32_t value) {
-  int i = -1;
-  {
-    Hold h(g_sem_lock);
-    for (int k = 0; k < kMaxSems - 1 && i < 0; ++k) {
-      int cand = 1 + (g_next_sem.load() - 1 + k) % (kMaxSems - 1);
-      if (!g_sems[cand].used) i = cand;
-    }
-    if (i < 0) return 0;
-    g_next_sem.store(i + 1);
-    g_sems[i].count.store(value);
-    g_sems[i].waiters.store(0);
-    g_sems[i].used = true;
-  }
-  return ipc::kobject_port(mig::Kobj::kSemaphore, static_cast<uint64_t>(i));
-}
-
-// semaphore_destroy: waiters are woken (they see the semaphore gone), the port dies.
-uint64_t semaphore_destroy(uint32_t name) {
-  uint64_t i = 0;
-  if (ipc::kobject_of(name, &i) != mig::Kobj::kSemaphore || i >= kMaxSems || !g_sems[i].used) return 15;
-  {
-    Hold h(g_sem_lock);
-    g_sems[i].used = false;
-  }
-  g_sems[i].count.fetch_add(1 << 20);
-  futex(&g_sems[i].count, FUTEX_WAKE_PRIVATE, INT_MAX);
-  ipc::kobject_destroy(name);
-  ipc::port_deallocate(name);  // the request moves the caller's right (semaphore_consume_ref_t)
-  return 0;
-}
-
-uint64_t semaphore_signal(uint32_t name, bool all) {
-  Sem* s = sem_of(name);
-  if (!s) return 15;  // KERN_INVALID_NAME
-  if (all) {
-    int w = s->waiters.load();
-    if (w > 0) s->count.fetch_add(w);
-    futex(&s->count, FUTEX_WAKE_PRIVATE, INT_MAX);
-  } else {
-    s->count.fetch_add(1);
-    futex(&s->count, FUTEX_WAKE_PRIVATE, 1);
-  }
-  return 0;
-}
-
-uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
-  Sem* s = sem_of(name);
-  if (!s) return 15;
-  struct timespec deadline;
-  if (timeout_ns >= 0) {
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += timeout_ns / 1000000000;
-    deadline.tv_nsec += timeout_ns % 1000000000;
-    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
-  }
-  while (true) {
-    int32_t c = s->count.load(std::memory_order_acquire);
-    if (c > 0) {
-      if (s->count.compare_exchange_weak(c, c - 1, std::memory_order_acquire)) return 0;
-      continue;
-    }
-    struct timespec rel, *tp = nullptr;
-    if (timeout_ns >= 0) {
-      struct timespec now;
-      clock_gettime(CLOCK_MONOTONIC, &now);
-      int64_t left = (deadline.tv_sec - now.tv_sec) * 1000000000ll + (deadline.tv_nsec - now.tv_nsec);
-      if (left <= 0) return 49;  // KERN_OPERATION_TIMED_OUT
-      rel = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
-      tp = &rel;
-    }
-    s->waiters.fetch_add(1);
-    futex(&s->count, FUTEX_WAIT_PRIVATE, c, tp);
-    s->waiters.fetch_sub(1);
   }
 }
 

@@ -679,7 +679,7 @@ void install_signal_handlers() {
 }
 
 void install_seccomp() {
-  // Trap every syscall whose pc is in [4 GiB, 64 GiB): the guest's code.
+  // Trap every syscall whose pc is in [kGuestLo, kGuestHi): the guest's code.
   struct sock_filter f[] = {
       BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
       BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(vm::kGuestLo >> 32), 0, 2),

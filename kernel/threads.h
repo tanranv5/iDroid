@@ -30,7 +30,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a);
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a);
 trap::Sys workq_kernreturn(trap::Ctx& c, const uint64_t* a);
 
-// In a new process (fork) or after exec: forget the workqueue, workers and semaphores of
+// In a new process (fork) or after exec: forget the workqueue and workers of
 // the old image (their host threads are gone).
 void reset_after_fork();
 // exec: other guest threads of the process end.
@@ -40,12 +40,5 @@ void kill_others();
 void kevent_request(bool manager);
 // A workloop has events or a thread request: make sure a thread will serve it.
 void workloop_request(uint64_t id, int32_t qos);
-
-// Semaphores (Mach semaphore objects; names with low byte 7).
-uint32_t semaphore_create(int32_t value);
-uint64_t semaphore_destroy(uint32_t name);
-uint64_t semaphore_signal(uint32_t name, bool all);
-// timeout_ns < 0: forever. Returns KERN_SUCCESS or KERN_OPERATION_TIMED_OUT.
-uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns);
 
 }  // namespace idroid::threads

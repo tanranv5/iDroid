@@ -25,6 +25,8 @@
 #include "shm.h"
 #include "vm.h"
 
+namespace idroid { extern char g_exe_path[1024]; }
+
 namespace idroid::iosurface {
 namespace {
 
@@ -314,6 +316,8 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
 
 }  // namespace
 
+void port_gone(uint32_t id) { drop_global(id); }
+
 void init() {
   if (!g) g = shm::make<Table>();
   g->next_id = 1;
@@ -334,7 +338,19 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
   switch (selector) {
     case 0: {  // create(parent id; serialized properties) -> lock result
       if (!props) return kIOReturnBadArgument;
+      // WebKit retries with a linear surface if the Apple lossless format
+      // cannot be allocated. A successful allocation leaves its tiles blank.
+      if (props->pixel_format == 0x26773372 || props->pixel_format == 0x26623338)  // '&w3r', '&b38'
+        return kIOReturnUnsupported;
       Props p = *props;
+      // WebKit's opaque w30r tiles stay blank on the Metal bridge. QuartzCore
+      // copies these wide-color tiles as half-floats, so BGRA8 is too small.
+      if (p.pixel_format == 0x77333072 && gpu::present() && strstr(g_exe_path, "/com.apple.WebKit.GPU")) {
+        p.pixel_format = 0x52476841;
+        p.bytes_per_element = 8;
+        p.bytes_per_row = 0;
+        p.alloc_size = 0;
+      }
       if (!layout(p)) return kIOReturnBadArgument;
       uint32_t id = 0;
       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
@@ -388,7 +404,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         shm::Hold h(g->lock);
         Surface* s = find(static_cast<uint32_t>(in[0]));
         if (!s) return kIOReturnNotFound;
-        s->refs++;  // the port keeps the surface (never returned: ports are not tracked)
+        s->refs++;  // held until the last send right goes away
       }
       if (out.empty()) out.resize(1);
       out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);

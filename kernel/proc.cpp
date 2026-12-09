@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -56,6 +57,7 @@ struct Proc {
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
+  char container[kContainerSize];
   Cred cred;                      // inherited by spawned children
   uint32_t persona;               // kNoPersona, or the persona it was spawned into (inherited)
   bool task_gone;                 // its task (port space) has been destroyed
@@ -139,6 +141,19 @@ int guest_env(const char* gpath, const char** out) {
     }
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
+}
+
+// launchd passes the app's data container in its environment. A daemon's
+// ordinary HOME (often /var/mobile) is not a sandbox container.
+const char* data_container(char* const* envp) {
+  for (; *envp; ++envp) {
+    std::string_view value(*envp);
+    if (!value.starts_with("HOME=") && !value.starts_with("CFFIXED_USER_HOME=")) continue;
+    auto home = value.substr(value.find('=') + 1);
+    if (home.starts_with("/private/var/mobile/Containers/Data/") ||
+        home.starts_with("/var/mobile/Containers/Data/")) return home.data();
+  }
+  return "";
 }
 
 // `extra`: strings appended to the copy (--guest-env, for every program's environment).
@@ -248,10 +263,20 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     log_program(base ? base + 1 : path_buf);
   }
 
-  ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
+  snprintf(self().container, sizeof self().container, "%s", data_container(envp));
+  ILOG(kLoad, "exec %s: pid %d parent %d host %d fd0 %s", path_buf, self().pid, self().ppid,
+       getpid(), fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   iosurface::reset();
   gpu::reset();
   loader::reset_and_map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
+  // With the speech daemons disabled, Safari on 24B156 continuously rechecks
+  // dictation availability on its main thread. Skip that delegate callback.
+  if (!strcmp(path_buf, "/Applications/MobileSafari.app/MobileSafari")) {
+    constexpr uint64_t call = 0x1992fe7a8;
+    constexpr uint32_t nop = 0xd503201f;
+    if (vm::range_in_guest(call, 4) && *reinterpret_cast<uint32_t*>(call) == 0x95b4ae92)
+      vm::write_code(call, &nop, sizeof nop);
+  }
   commpage::install();
   loader::Image exe;
   if (int e = loader::map_executable(path_buf, &exe)) {

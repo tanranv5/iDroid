@@ -72,6 +72,15 @@ int main(void) {
   bad |= a[11] != 0x44;
   if (bad) printf("the regions differ\n");
 
+  // JavaScriptCore writes through an alias and executes from the original mapping.
+  uint8_t* code = mmap(NULL, k, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+  if (code == MAP_FAILED) { printf("FAILED\n"); return 0; }
+  uint8_t* alias = grow(code, k);
+  if (!alias) { printf("FAILED\n"); return 0; }
+  alias[7] = 0x5A;
+  bad |= code[7] != 0x5A;
+
   // A thread writes the old region while it grows: every one of its writes is in both.
   uint64_t* old = mmap(0, kWords * 8, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
   pthread_t t;

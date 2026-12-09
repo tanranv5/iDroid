@@ -30,6 +30,7 @@
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
+#include "ipc.h"
 #include "kevent.h"
 #include "proc.h"
 #include "trap.h"
@@ -197,7 +198,10 @@ Sys do_mmap(const uint64_t* a) {
     addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint));
     if (!addr) return Sys::fail(d::ENOMEM_);
   }
-  int lflags = MAP_FIXED | ((flags & d::MAP_SHARED_) ? MAP_SHARED : MAP_PRIVATE);
+  // JavaScriptCore remaps MAP_JIT pages into a writable alias. A private
+  // executable mapping would be copied by remap, leaving the code view empty.
+  bool shared = (flags & d::MAP_SHARED_) || (anon && (flags & d::MAP_JIT_));
+  int lflags = MAP_FIXED | (shared ? MAP_SHARED : MAP_PRIVATE);
   if (anon) lflags |= MAP_ANONYMOUS;
   if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;
   memobj::on_unmap(addr, len);
@@ -946,6 +950,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_lseek: return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), static_cast<int>(a[2])));
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
+    case B_change_fdguard_np: {
+      int flags = fcntl(static_cast<int>(a[0]), F_GETFD);
+      if (flags < 0) return Sys::fail(d::err(errno));
+      if (a[5]) *gp<int>(a[5]) = flags;
+      return Sys::ok();
+    }
     case B_guarded_open_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
     case B_guarded_open_dprotected_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[6]));
     case B_open: case B_open_nocancel: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[2]));
@@ -1410,10 +1420,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // (cond_sem, mutex_sem, timeout, relative, tv_sec, tv_nsec): nanosleep and the
       // legacy condition variables.
       uint32_t cond = static_cast<uint32_t>(a[0]), mutex = static_cast<uint32_t>(a[1]);
-      if (mutex) threads::semaphore_signal(mutex, false);
+      if (mutex) ipc::semaphore_signal(mutex, false);
       int64_t ns = a[2] ? static_cast<int64_t>(a[4]) * 1000000000 + static_cast<int64_t>(a[5]) : -1;
       if (cond) {
-        uint64_t kr = threads::semaphore_wait(cond, ns);
+        uint64_t kr = ipc::semaphore_wait(cond, ns);
         if (kr == 49) return Sys::fail(d::ETIMEDOUT_);
         if (kr == 0) return Sys::ok();
       }

@@ -28,13 +28,9 @@ namespace {
 using namespace idroid::gen;
 
 constexpr uint64_t KERN_SUCCESS = 0;
-constexpr uint64_t KERN_INVALID_ADDRESS = 1;
-constexpr uint64_t KERN_NO_SPACE = 3;
 constexpr uint64_t KERN_INVALID_ARGUMENT = 4;
 constexpr uint64_t KERN_FAILURE = 5;
 constexpr uint64_t KERN_NOT_SUPPORTED = 46;
-constexpr uint64_t MACH_SEND_INVALID_DEST = 0x10000003;
-constexpr uint64_t MACH_RCV_TIMED_OUT = 0x10004003;
 
 }  // namespace
 }  // namespace idroid::trap
@@ -243,18 +239,18 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       }
       return KERN_SUCCESS;
     }
-    case M_semaphore_signal_trap: return threads::semaphore_signal(static_cast<uint32_t>(a[0]), false);
-    case M_semaphore_signal_all_trap: return threads::semaphore_signal(static_cast<uint32_t>(a[0]), true);
-    case M_semaphore_wait_trap: return threads::semaphore_wait(static_cast<uint32_t>(a[0]), -1);
+    case M_semaphore_signal_trap: return ipc::semaphore_signal(static_cast<uint32_t>(a[0]), false);
+    case M_semaphore_signal_all_trap: return ipc::semaphore_signal(static_cast<uint32_t>(a[0]), true);
+    case M_semaphore_wait_trap: return ipc::semaphore_wait(static_cast<uint32_t>(a[0]), -1);
     case M_semaphore_timedwait_trap:
-      return threads::semaphore_wait(static_cast<uint32_t>(a[0]),
+      return ipc::semaphore_wait(static_cast<uint32_t>(a[0]),
                                      static_cast<int64_t>(static_cast<uint32_t>(a[1])) * 1000000000 + static_cast<uint32_t>(a[2]));
     case M_semaphore_wait_signal_trap:
-      threads::semaphore_signal(static_cast<uint32_t>(a[1]), false);
-      return threads::semaphore_wait(static_cast<uint32_t>(a[0]), -1);
+      ipc::semaphore_signal(static_cast<uint32_t>(a[1]), false);
+      return ipc::semaphore_wait(static_cast<uint32_t>(a[0]), -1);
     case M_semaphore_timedwait_signal_trap:
-      threads::semaphore_signal(static_cast<uint32_t>(a[1]), false);
-      return threads::semaphore_wait(static_cast<uint32_t>(a[0]),
+      ipc::semaphore_signal(static_cast<uint32_t>(a[1]), false);
+      return ipc::semaphore_wait(static_cast<uint32_t>(a[0]),
                                      static_cast<int64_t>(static_cast<uint32_t>(a[2])) * 1000000000 + static_cast<uint32_t>(a[3]));
     case M_swtch_pri: case M_swtch: case M_thread_switch:
       sched_yield();
