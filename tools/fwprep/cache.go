@@ -59,6 +59,9 @@ var codePatches = []codePatch{
 	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	// CA::OGL::Context::push_surface(): skip the sw_renderer-only slist assertion (ogl-context.cpp:1309)
+	// that aborts backboardd when rendering Settings / complex surfaces on the CPU.
+	{0x18434F8C0, []uint32{0xB50001E8}, []uint32{branch(0x18434F8C0, 0x18434F8FC)}},
 }
 
 var le = binary.LittleEndian

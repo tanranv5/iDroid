@@ -188,6 +188,7 @@ void restore_metal_compositor() {
       {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
       {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
       {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+      {0x18434F8C0, 0x1400000F, 0xB50001E8},  // CA::OGL::Context::push_surface: skip sw_renderer slist assert
   };
   for (const Word& w : kWords) {
     auto* p = reinterpret_cast<uint32_t*>(w.addr);
@@ -199,6 +200,19 @@ void restore_metal_compositor() {
   for (const Word& w : kWords)
     if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+}
+
+// In CPU software rendering mode, CA::OGL::Context::push_surface asserts that every pushed
+// surface is in ctx->slist (ogl-context.cpp:1309), which trips under iOS 27's sw_renderer
+// when opening apps like Settings. The lookup result is unused past the assertion, so skip it.
+void patch_sw_compositor() {
+  constexpr uint64_t kAddr = 0x18434F8C0;
+  constexpr uint32_t kOrig = 0xB50001E8;   // cbnz x8, 0x18434f8fc
+  constexpr uint32_t kPatch = 0x1400000F;  // b 0x18434f8fc
+  if (!vm::range_in_guest(kAddr, 4)) return;
+  uint32_t cur = *reinterpret_cast<uint32_t*>(kAddr);
+  if (cur == kOrig && !vm::write_code(kAddr, &kPatch, 4))
+    fatal("cache code at %#llx: %s", (unsigned long long)kAddr, strerror(errno));
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
@@ -452,6 +466,7 @@ void map_shared_cache(const char* guest_dir) {
   }
   closedir(d);
   if (gpu::present()) restore_metal_compositor();
+  else patch_sw_compositor();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
   if (g_cache.dynamic_offset && g_cache.dynamic_size) {
