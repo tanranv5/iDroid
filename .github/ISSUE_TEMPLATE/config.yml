@@ -1,0 +1,13 @@
+# New issues come only from the forms beside this file (bug.yml). Questions, requests for a
+# device and ideas go to Discussions, so the issues stay problems with their logs.
+blank_issues_enabled: false
+contact_links:
+  - name: Known issues and requirements
+    url: https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md
+    about: "A stuck first boot, an unsupported GPU, a processor or kernel below the requirements: look here first."
+  - name: Questions
+    url: https://github.com/tiann/iDroid/discussions/categories/q-a
+    about: How to use it, how long it takes, whether a phone can run it.
+  - name: Ideas and requests for a device
+    url: https://github.com/tiann/iDroid/discussions/categories/ideas
+    about: New features, a GPU or processor you would like supported.

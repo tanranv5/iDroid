@@ -19,6 +19,7 @@ add_executable(ikernel
   kernel/commpage.cpp
   kernel/path.cpp
   kernel/signals.cpp
+  kernel/isa_compat.cpp
   kernel/entry.S
   kernel/trap.cpp
   kernel/bsd.cpp

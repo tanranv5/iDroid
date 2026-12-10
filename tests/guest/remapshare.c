@@ -72,12 +72,14 @@ int main(void) {
   bad |= a[11] != 0x44;
   if (bad) printf("the regions differ\n");
 
-  // JavaScriptCore writes through an alias and executes from the original mapping.
+  // JavaScriptCore writes through an alias and executes from the original mapping,
+  // including when the original view is RX and the alias is remapped RW (W^X).
   uint8_t* code = mmap(NULL, k, PROT_READ | PROT_WRITE | PROT_EXEC,
                        MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
   if (code == MAP_FAILED) { printf("FAILED\n"); return 0; }
+  if (mprotect(code, k, PROT_READ | PROT_EXEC) != 0) { printf("FAILED\n"); return 0; }
   uint8_t* alias = grow(code, k);
-  if (!alias) { printf("FAILED\n"); return 0; }
+  if (!alias || mprotect(alias, k, PROT_READ | PROT_WRITE) != 0) { printf("FAILED\n"); return 0; }
   alias[7] = 0x5A;
   bad |= code[7] != 0x5A;
 

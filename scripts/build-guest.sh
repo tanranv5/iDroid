@@ -13,6 +13,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
     surfaceport) extra="-framework CoreFoundation -framework IOSurface" ;;
     metaldev) extra="-framework Metal" ;;
     tone) extra="-framework AVFAudio" ;;
+    surfacetiles) extra="-framework IOSurface" ;;
     atxwrite) extra="-framework CoreGraphics -framework ImageIO -framework IOSurface" ;;
     metaltri|metalsurf|metalblur|metalfetch)
       # Their shaders (metaltri's), compiled here and carried in the binary.

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -28,6 +29,8 @@ import (
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
 //     ABI leaves to the platform);
+//   - rewrites the address-authentication instructions to their plain forms, and LDAPR to
+//     LDAR for a host without RCpc (rewriteCode);
 //   - and makes the code patches below.
 //
 // The rebases are not idempotent: a file is prepared once, from the firmware's own.
@@ -141,6 +144,199 @@ func rewriteTpidrro(b []byte, m mapping) int {
 	return n
 }
 
+// With the address keys off (ikernel turns them off on a host that has them) an
+// authenticated branch is the plain branch, a PAC/AUT leaves its register alone and LDRAA
+// is a load from the unsigned address. A host without PAuth traps on each of them (ikernel
+// then does it in software: kernel/isa_compat.cpp), and the cache has some 34 million of
+// them, one in most functions' return: so they become their plain forms here, on every
+// host. XPACD becomes a NOP too: the data pointers it strips were never signed (a canonical
+// user address has nothing where the signature would be), and dyld4 strips one in each
+// step of its loader lists (AuthenticatedValue). PACGA (a keyed hash: there is no plain
+// form), LDRAA whose offset no LDR takes and FJCVTZS are left; so is code outside the
+// cache (dyld itself, the programs).
+// Two more are rewritten only for a host without PAuth (Options.NoPauth), where each is a
+// trap and ikernel does in software exactly what the plain form does; a host with PAuth
+// runs them as they are. XPACI becomes a NOP: the compiler strips a code pointer to check
+// it before a tail call. And the stubs between the images lose their BRAA (rewriteStubs).
+// LDAPR (RCpc, Armv8.3) becomes LDAR, whose ordering is stronger, only for a host without
+// RCpc (Options.Ldar): on one that has it LDAR would be the slower. The cache has some
+// 166,000 of them.
+// Only instruction sections are looked at: the cache's executable mappings also hold
+// strings and constants, which a pattern of 19 fixed bits would match now and then.
+const (
+	machMagic64    = 0xFEEDFACF
+	cpuTypeArm64   = 0x0100000C
+	lcSegment64    = 0x19
+	lcIDDylib      = 0xD
+	sectInstrPure  = 0x80000000
+	sectInstrSome  = 0x00000400
+	insnNop        = 0xD503201F
+	insnRet        = 0xD65F03C0
+	insnRetaa      = 0xD65F0BFF
+	insnRetab      = 0xD65F0FFF
+	insnBr         = 0xD61F0000 // BLR: | 1<<21
+	authBranchMask = 0xFFDFF800
+	authBranchReg  = 0xD71F0800 // BRAA/BRAB/BLRAA/BLRAB Xn, Xm
+	authBranchZero = 0xD61F0800 // BRAAZ/BRABZ/BLRAAZ/BLRABZ Xn (Rm = 31)
+	pacAutMask     = 0xFFFFE000
+	pacAut         = 0xDAC10000 // PACIA..AUTDB Xd, Xn
+	pacAutZero     = 0xDAC12000 // PACIZA..AUTDZB Xd (Rn = 31)
+	xpacdMask      = 0xFFFFFFE0
+	xpacd          = 0xDAC147E0 // XPACD Xd
+	xpaci          = 0xDAC143E0 // XPACI Xd
+	stubLoad       = 0xF9400230 // LDR X16, [X17]
+	stubBranch     = 0xD71F0A11 // BRAA X16, X17
+	ldraaMask      = 0xFF200400
+	ldraa          = 0xF8200400 // LDRAA/LDRAB Xt, [Xn, #imm]{!}
+	ldrUnsignedOff = 0xF9400000 // LDR Xt, [Xn, #imm12*8]
+	ldurUnscaled   = 0xF8400000 // LDUR Xt, [Xn, #imm9]
+	ldrPreIndex    = 0xF8400C00 // LDR Xt, [Xn, #imm9]!
+	ldaprMask      = 0x3FFFFC00
+	ldapr          = 0x38BFC000 // LDAPR{B,H} Wt/Xt, [Xn] (size in bits 31:30)
+	ldar           = 0x08DFFC00 // LDAR{B,H} Wt/Xt, [Xn]
+)
+
+// plainLdapr is LDAPR's LDAR, or 0 where w is no LDAPR.
+func plainLdapr(w uint32) uint32 {
+	if w&ldaprMask != ldapr {
+		return 0
+	}
+	return ldar | w&0xC00003FF
+}
+
+// plainPauth is w's plain form, or 0 where w is none of the rewritten ones.
+func plainPauth(w uint32) uint32 {
+	switch {
+	case w == insnRetaa || w == insnRetab:
+		return insnRet
+	case w&authBranchMask == authBranchReg,
+		w&authBranchMask == authBranchZero && w&0x1F == 0x1F:
+		return insnBr | w&(1<<21) | w&(0x1F<<5)
+	case w&pacAutMask == pacAut,
+		w&pacAutMask == pacAutZero && (w>>5)&0x1F == 0x1F,
+		w&xpacdMask == xpacd:
+		return insnNop
+	case w&ldraaMask == ldraa:
+		rn, rt := (w>>5)&0x1F, w&0x1F
+		off := (int32((w>>12)&0x1FF) - int32((w>>13)&0x200)) * 8 // S:imm9, signed, in bytes
+		switch {
+		case w&(1<<11) != 0: // pre-index, written back
+			if rn == rt || off < -256 || off > 255 {
+				return 0
+			}
+			return ldrPreIndex | uint32(off)&0x1FF<<12 | rn<<5 | rt
+		case off >= 0:
+			return ldrUnsignedOff | uint32(off/8)<<10 | rn<<5 | rt
+		case off >= -256:
+			return ldurUnscaled | uint32(off)&0x1FF<<12 | rn<<5 | rt
+		}
+	}
+	return 0
+}
+
+// Images whose code checks itself: corecrypto's FIPS self-test at start-up hashes its own
+// __TEXT and fails on any change to it (launchd then stops the boot).
+var codeKeep = map[string]bool{"/usr/lib/system/libcorecrypto.dylib": true}
+
+// rewriteStubs rewrites the stubs of an executable mapping that holds no image. A call
+// from one image to another goes through a stub, which loads the target from the caller's
+// __auth_got and ends in BRAA X16, X17; the cache moves the stubs out of the images into
+// mappings of their own, with no Mach-O header and so no section to tell code from data.
+// Only the stub's last two instructions together are matched (64 fixed bits).
+func rewriteStubs(b []byte, m mapping) int {
+	n := 0
+	for off, end := m.foff, m.foff+m.size; off+8 <= end; off += 4 {
+		if le.Uint32(b[off:]) == stubLoad && le.Uint32(b[off+4:]) == stubBranch {
+			le.PutUint32(b[off+4:], plainPauth(stubBranch))
+			n++
+		}
+	}
+	return n
+}
+
+// rewriteCode rewrites the instruction sections of the images whose Mach-O header lies in
+// the executable mapping m (an image's __TEXT, header first, is in one mapping), and for
+// a host without PAuth the stubs of a mapping without any.
+func rewriteCode(b []byte, m mapping, o Options) int {
+	n, images := 0, 0
+	end := m.foff + m.size
+	for h := m.foff; h+32 <= end; h += 0x1000 {
+		if le.Uint32(b[h:]) != machMagic64 || le.Uint32(b[h+4:]) != cpuTypeArm64 {
+			continue
+		}
+		images++
+		ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
+		if cmdsEnd > end {
+			continue
+		}
+		// The load commands: (offset, cmd, size) of each that fits.
+		var cmds [][3]uint64
+		for i, lc := uint32(0), h+32; i < ncmds && lc+8 <= cmdsEnd; i++ {
+			cmd, size := le.Uint32(b[lc:]), uint64(le.Uint32(b[lc+4:]))
+			if size < 8 || lc+size > cmdsEnd {
+				break
+			}
+			cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
+			lc += size
+		}
+		if codeKeep[installName(b, cmds)] {
+			continue
+		}
+		for _, c := range cmds {
+			lc, size := c[0], c[2]
+			if c[1] != lcSegment64 || size < 72 {
+				continue
+			}
+			nsects := uint64(le.Uint32(b[lc+64:]))
+			for s := lc + 72; s+80 <= lc+size && nsects > 0; s, nsects = s+80, nsects-1 {
+				addr, ssize, flags := le.Uint64(b[s+32:]), le.Uint64(b[s+40:]), le.Uint32(b[s+64:])
+				if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || addr+ssize > m.addr+m.size {
+					continue
+				}
+				from := m.foff + addr - m.addr
+				for off := from; off+4 <= from+ssize; off += 4 {
+					w := le.Uint32(b[off:])
+					p := plainPauth(w)
+					if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
+						p = insnNop
+					}
+					if p == 0 && o.Ldar {
+						p = plainLdapr(w)
+					}
+					if p != 0 {
+						le.PutUint32(b[off:], p)
+						n++
+					}
+				}
+			}
+		}
+	}
+	if images == 0 && o.NoPauth {
+		n += rewriteStubs(b, m)
+	}
+	return n
+}
+
+// installName is the image's LC_ID_DYLIB name, or "".
+func installName(b []byte, cmds [][3]uint64) string {
+	for _, c := range cmds {
+		lc, size := c[0], c[2]
+		if c[1] != lcIDDylib || size < 24 {
+			continue
+		}
+		at := uint64(le.Uint32(b[lc+8:]))
+		if at >= size {
+			return ""
+		}
+		name := b[lc+at : lc+size]
+		if i := bytes.IndexByte(name, 0); i >= 0 {
+			name = name[:i]
+		}
+		return string(name)
+	}
+	return ""
+}
+
 func applyCodePatches(b []byte) (int, error) {
 	done := 0
 	for _, p := range codePatches {
@@ -170,9 +366,48 @@ func applyCodePatches(b []byte) (int, error) {
 	return done, nil
 }
 
+// Options are the host-dependent parts of the preparation.
+type Options struct {
+	Ldar    bool // LDAPR to LDAR: for a host without RCpc
+	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
+}
+
+// HostOptions are the options for the machine fwprep runs on (the phone, when the app
+// installs the firmware). Elsewhere (a Mac preparing a cache for a device) they are the
+// defaults, which suit a host with every feature.
+func HostOptions() Options {
+	// The phone's build is GOOS=android, which "linux" does not match: NoPauth looks for
+	// both. Ldar is left as it was, so that this changes nothing on a phone with PAuth.
+	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
+	return Options{
+		Ldar:    runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC),
+		NoPauth: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACA),
+	}
+}
+
+const (
+	atHWCap    = 16
+	hwcapLRCPC = 1 << 15
+	hwcapPACA  = 1 << 30
+)
+
+// hostHWCap reports whether AT_HWCAP has bit; true where the auxiliary vector cannot be read.
+func hostHWCap(bit uint64) bool {
+	aux, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return true
+	}
+	for i := 0; i+16 <= len(aux); i += 16 {
+		if le.Uint64(aux[i:]) == atHWCap {
+			return le.Uint64(aux[i+8:])&bit != 0
+		}
+	}
+	return true
+}
+
 // prepareCache prepares the cache files in dir in place and deletes what the device has no
 // use for (the symbols, the atlas).
-func prepareCache(dir string, progress func(done, total int)) error {
+func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -200,7 +435,7 @@ func prepareCache(dir string, progress func(done, total int)) error {
 		go func() {
 			defer wg.Done()
 			for p := range next {
-				err := prepareCacheFile(p)
+				err := prepareCacheFile(p, o)
 				mu.Lock()
 				if err != nil && failure == nil {
 					failure = fmt.Errorf("%s: %w", filepath.Base(p), err)
@@ -221,7 +456,7 @@ func prepareCache(dir string, progress func(done, total int)) error {
 	return failure
 }
 
-func prepareCacheFile(path string) error {
+func prepareCacheFile(path string, o Options) error {
 	return mapFile(path, func(b []byte) error {
 		if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 			return nil
@@ -237,6 +472,7 @@ func prepareCacheFile(path string) error {
 		for _, m := range plainMappings(b) {
 			if m.initp&4 != 0 {
 				rewriteTpidrro(b, m)
+				rewriteCode(b, m, o)
 			}
 		}
 		_, err := applyCodePatches(b)
@@ -323,6 +559,9 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	o := HostOptions()
+	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
+	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
@@ -336,5 +575,5 @@ func cacheCmd(args []string) error {
 			return err
 		}
 	}
-	return prepareCache(dir, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	return prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
 }

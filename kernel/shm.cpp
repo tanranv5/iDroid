@@ -135,6 +135,10 @@ void Lock::unlock() {
   if (v & kWaiters) syscall(SYS_futex, &s_, FUTEX_WAKE, 1, nullptr, nullptr, 0);
 }
 
+void futex_wake_one(std::atomic<uint32_t>* w) {
+  syscall(SYS_futex, w, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+}
+
 void futex_wake_all(std::atomic<uint32_t>* w) {
   syscall(SYS_futex, w, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
 }

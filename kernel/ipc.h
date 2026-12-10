@@ -48,7 +48,6 @@ uint64_t semaphore_destroy(uint32_t name);
 uint64_t semaphore_signal(uint32_t name, bool all);
 // timeout_ns < 0: forever. Returns KERN_SUCCESS, KERN_OPERATION_TIMED_OUT, or KERN_TERMINATED.
 uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns);
-uint64_t semaphore_wait_signal(uint32_t wait_name, uint32_t signal_name, int64_t timeout_ns);
 
 // A new kernel-object port (thread, semaphore, ...) with a send right in the task's
 // space; returns its name.

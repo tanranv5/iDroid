@@ -303,8 +303,10 @@ public final class SettingsActivity extends Activity {
         s.append("- ROM: ").append(Build.DISPLAY).append('\n');
         s.append("- Kernel: ").append(Setup.kernelRelease()).append('\n');
         s.append("- Memory: ").append(Setup.bytes(Setup.totalMemory(c))).append('\n');
-        String missing = Setup.missingCpuFeatures();
-        s.append("- CPU: ").append(missing == null ? "ok" : missing.isEmpty() ? "not arm64" : "missing " + missing).append('\n');
+        Setup.CpuCheck cpu = Setup.checkCpu();
+        String missing = cpu.missingRequired;
+        s.append("- CPU: ").append(missing == null ? "ok" : missing.isEmpty() ? "not arm64" : "missing " + missing)
+                .append(cpu.emulated == null ? "" : ", in software: " + cpu.emulated).append('\n');
         s.append("- Setup: ").append(Setup.needed(c) ? "not done" : "done")
                 .append(", firmware ").append(Kernel.hasFirmware(c) ? "installed" : "not installed").append('\n');
         return s.toString();

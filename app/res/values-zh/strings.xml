@@ -18,17 +18,19 @@
     <string name="device_body">iOS 直接在这台设备的处理器上运行，需要：</string>
     <string name="device_cpu">处理器</string>
     <string name="device_cpu_ok">64 位 ARM，支持 iOS 用到的指令</string>
+    <string name="device_cpu_emulated">缺少 %1$s，由软件代为执行，iOS 启动可能会慢一些。</string>
     <string name="device_cpu_bad">缺少：%1$s。iOS 无法在这个处理器上运行。</string>
     <string name="device_cpu_not64">不是 64 位 ARM 处理器，iOS 无法运行。</string>
     <string name="device_kernel">Linux 内核</string>
     <string name="device_kernel_ok">%1$s</string>
-    <string name="device_kernel_bad">%1$s：需要 5.13 或更新。系统更新也许能带来新内核。</string>
+    <string name="device_kernel_bad">%1$s：需要 %2$s 或更新。系统更新也许能带来新内核。</string>
     <string name="device_memory">内存</string>
     <string name="device_memory_ok">%1$s</string>
     <string name="device_memory_low">%1$s：建议 8 GB。iOS 可能较慢，或被 Android 结束。</string>
     <string name="device_storage">可用存储</string>
     <string name="device_storage_ok">可用 %1$s</string>
     <string name="device_storage_low">可用 %1$s，需要 %2$s。请清理空间后重新检测。</string>
+    <string name="device_storage_local">可用 %1$s：够从手机上的 IPSW 安装；在线下载需要 %2$s。</string>
     <string name="device_storage_installed">可用 %1$s（固件已安装）</string>
     <string name="device_unsupported">这台设备无法运行 iOS。</string>
 
@@ -113,6 +115,12 @@
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
 
+    <string name="local_open">打开本地 IPSW</string>
+    <string name="local_install">正在从本地 IPSW 准备系统</string>
+    <string name="local_cancel">取消准备</string>
+    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
+
+
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
     <string name="settings_title">设置</string>
     <string name="settings_version">版本 %1$s</string>
@@ -149,4 +157,5 @@
     <string name="update_latest">%1$s 已是最新版本</string>
     <string name="update_available">有新版本 %1$s</string>
     <string name="update_failed">检查失败：%1$s</string>
+
 </resources>

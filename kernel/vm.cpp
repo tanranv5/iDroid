@@ -127,6 +127,19 @@ void set_range_bits(uint64_t p, uint64_t n, bool v) {
 
 void set_range(uint64_t p, uint64_t n, bool v) { set_range_bits(p, n, v); }
 
+// Clears allocator bits in [lo, hi) while leaving [kNestingStart, kNestingEnd) marked used,
+// keeping the nesting range's bitmap pages untouched and shared across forks.
+void clear_outside_nesting(uint64_t lo, uint64_t hi) {
+  if (lo < kNestingStart) {
+    uint64_t end = hi < kNestingStart ? hi : kNestingStart;
+    set_range((lo - kGuestLo) / kPage, (end - lo) / kPage, false);
+  }
+  if (hi > kNestingEnd) {
+    uint64_t start = lo > kNestingEnd ? lo : kNestingEnd;
+    set_range((start - kGuestLo) / kPage, (hi - start) / kPage, false);
+  }
+}
+
 }  // namespace
 
 void reserve_all() {
@@ -144,7 +157,7 @@ void reset() {
   mmap(reinterpret_cast<void*>(kGuestLo), kGuestHi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
-  set_range(0, kPages, false);
+  clear_outside_nesting(kGuestLo, kGuestHi);
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   g_alloc_cur = 0;
   g_heap_cur = 0;
@@ -160,7 +173,7 @@ void reset_keeping(const Range* kept, int nkept) {
         mmap(reinterpret_cast<void*>(cur), kept[i].lo - cur, PROT_NONE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
       }
-      set_range((cur - kGuestLo) / kPage, (kept[i].lo - cur) / kPage, false);
+      clear_outside_nesting(cur, kept[i].lo);
     }
     if (kept[i].hi > cur) cur = kept[i].hi;
   }
@@ -169,7 +182,7 @@ void reset_keeping(const Range* kept, int nkept) {
       mmap(reinterpret_cast<void*>(cur), kGuestHi - cur, PROT_NONE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
     }
-    set_range((cur - kGuestLo) / kPage, (kGuestHi - cur) / kPage, false);
+    clear_outside_nesting(cur, kGuestHi);
   }
   g_alloc_cur = 0;
   g_heap_cur = 0;

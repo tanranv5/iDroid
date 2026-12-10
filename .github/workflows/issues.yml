@@ -1,0 +1,83 @@
+# Triage for bug reports (ISSUE_TEMPLATE/bug.yml): a report without logs gets the label
+# needs-logs and one comment saying how to share them; logs added later, in the issue or in a
+# comment of its author's, take the label off; an issue still without them after a week is
+# closed. The project's own people are not asked. Only gh and jq, which the runner has.
+#
+# Logs count as given when the text links an uploaded file (github.com/user-attachments/files/
+# or /<repo>/files/), a .zip, or a gist.
+name: Issues
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issues-${{ github.event.issue.number || 'sweep' }}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  LABEL: needs-logs
+  LOGS: '(github\.com/user-attachments/files/|github\.com/[^/ ]+/[^/ ]+/files/|gist\.github\.com/|\.zip\b)'
+
+jobs:
+  check:
+    if: >-
+      github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' &&
+      !github.event.issue.pull_request &&
+      contains(github.event.issue.labels.*.name, 'bug') &&
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
+      (github.event_name == 'issues' || github.event.comment.user.login == github.event.issue.user.login)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Logs given?
+        env:
+          NUMBER: ${{ github.event.issue.number }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          HAS_LABEL: ${{ contains(github.event.issue.labels.*.name, 'needs-logs') }}
+        run: |
+          # The text is read from the event's file, never put into the script.
+          if [ "$EVENT" = issues ]; then
+            text=$(jq -r '.issue.body // ""' "$GITHUB_EVENT_PATH")
+          else
+            text=$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH")
+          fi
+          if grep -qiE "$LOGS" <<<"$text"; then
+            if [ "$HAS_LABEL" = true ]; then
+              gh issue edit "$NUMBER" --remove-label "$LABEL"
+            fi
+            exit 0
+          fi
+          # Only a new report is asked; an edit or a comment without logs changes nothing.
+          [ "$EVENT" = issues ] && [ "$ACTION" = opened ] || exit 0
+          gh label create "$LABEL" --color FBCA04 \
+            --description "A bug report waiting for its logs" 2>/dev/null || true
+          gh issue edit "$NUMBER" --add-label "$LABEL"
+          gh issue comment "$NUMBER" --body-file - <<'EOF'
+          This report has no logs yet, and without them we can hardly tell what went wrong. After the problem, before opening the app again: long-press iDroid's icon → **Settings** → **Share logs**, and drop the ZIP file into a comment here (or edit it into the issue).
+
+          Please also read the [known issues](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md): most stuck first boots are answered there. A report still without logs after a week is closed automatically; it can be reopened with them.
+          EOF
+
+  sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close reports a week without logs
+        run: |
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh issue list --state open --label "$LABEL" --limit 200 --json number,updatedAt \
+            --jq ".[] | select(.updatedAt < \"$cutoff\") | .number" |
+          while read -r n; do
+            gh issue close "$n" --reason "not planned" --comment \
+              "Closed after a week without logs. It can be reopened with them (Settings → Share logs)."
+          done

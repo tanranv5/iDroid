@@ -42,19 +42,25 @@ func openImage(path string) (*image, error) {
 		f.Close()
 		return nil, err
 	}
-	img := &image{path: path, file: f, source: f, size: info.Size()}
+	img, err := openImageSource(path, f, info.Size())
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	img.file = f
+	return img, nil
+}
+
+func openImageSource(path string, source io.ReaderAt, size int64) (*image, error) {
+	img := &image{path: path, source: source, size: size}
 	magic := make([]byte, 4)
-	if _, err := f.ReadAt(magic, 0); err == nil && string(magic) == "AEA1" {
-		key, err := archiveKey(f, img.size, path+".key")
+	if _, err := source.ReadAt(magic, 0); err == nil && string(magic) == "AEA1" {
+		key, err := archiveKey(source, size, path+".key")
 		if err != nil {
-			f.Close()
 			return nil, err
 		}
-		// A few segments (1 MiB each) for every worker: the one it reads, and the ones
-		// beside it that small files and the metadata share.
-		r, err := aea.NewReader(f, img.size, key, (workers*8+32)<<20)
+		r, err := aea.NewReader(source, size, key, (workers*8+32)<<20)
 		if err != nil {
-			f.Close()
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		img.source, img.size = r, r.Size()
@@ -70,7 +76,12 @@ func (img *image) reader() (*apfs.Reader, error) {
 	return r, nil
 }
 
-func (img *image) Close() error { return img.file.Close() }
+func (img *image) Close() error {
+	if img.file != nil {
+		return img.file.Close()
+	}
+	return nil
+}
 
 // archiveKey is the symmetric key of an AEA archive: unwrapped with the private key that
 // Apple's key server publishes at the URL in the archive's metadata. The private key (a

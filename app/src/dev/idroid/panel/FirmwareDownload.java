@@ -38,7 +38,10 @@ final class FirmwareDownload {
     static final String URL_IPSW = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
             + "iPhone14,7_27.2.1_24B156_Restore.ipsw";
     private static final long IPSW_SIZE = 11435790353L;
-    /** The members, with their sizes in the archive (a check, and the total before the archive is read). */
+    /**
+     * The members, with their sizes in the archive (a check, and the total before the archive is read).
+     * fwprep's install.go has them too, and the IPSW's size, for an IPSW on the phone.
+     */
     static final String SYSTEM = "141-10327-223.dmg.aea", CRYPTEX = "141-09773-235.dmg.aea",
             DEVICE_TREE = "Firmware/all_flash/DeviceTree.d27ap.im4p";
     private static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};

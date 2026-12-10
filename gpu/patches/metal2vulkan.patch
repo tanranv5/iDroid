@@ -1,5 +1,5 @@
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
-index 7425666..c287f94 100644
+index 7425666788532998c67a50129adf63e250d3d623..c287f94a1d5bbadfa23bb9c7487e2313e0752cd8 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
 @@ -966,8 +966,9 @@ impl BlitCommandEncoder {
@@ -32,7 +32,7 @@ index 7425666..c287f94 100644
              device.cmd_pipeline_barrier2(
                  command,
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index a4b510a..01020af 100644
+index a4b510afd6e73bde83b9c8b1375d338b150075ef..01020afdd18c1d92d7a4ac6d8704575f6c925a7e 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
 @@ -167,6 +167,11 @@ pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
@@ -60,10 +60,10 @@ index a4b510a..01020af 100644
          counters.read_cache_data();
          // SAFETY: the cache is the device's.
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index cc3ef21..cd3aa42 100644
+index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..c506efac367b8d6f551d61416bbd316203cd118f 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -266,11 +266,14 @@ pub(crate) struct Core {
+@@ -266,16 +266,23 @@ pub(crate) struct Core {
      /// requirements allow.
      pub(crate) device_local: u32,
      unified_memory: bool,
@@ -80,7 +80,34 @@ index cc3ef21..cd3aa42 100644
      /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
      /// a draw reads an attachment of its pass with the image in the feedback layout, through a
      /// pipeline of a state whose functions can read a texture, which takes the loop's colour flag
-@@ -860,7 +863,10 @@ impl Device {
+     /// at the state's make (`crate::render::Draws::reads_textures`).
+     pub(crate) feedback_loop: bool,
++    /// `floor::Capabilities::raster_order`: a pass of the own inputs form takes the
++    /// rasterization-order flag on its subpass, and its pipelines the matching colour-blend flag,
++    /// so a draw's reads answer its own earlier fragments as Metal's do.
++    pub(crate) raster_order: bool,
+     /// Without the loop, every pass renders through a render pass object (`crate::render_pass`):
+     /// the render pass objects the device keeps.
+     pub(crate) render_passes: crate::render_pass::RenderPasses,
+@@ -674,6 +681,7 @@ impl Device {
+             mut portability,
+             mut feedback_loop,
+             mut divisor,
++            mut raster_order,
+             mut border_swizzle,
+             mut linear_attachment,
+             mut fault,
+@@ -731,6 +739,9 @@ impl Device {
+         if capabilities.feedback_loop {
+             features = features.push_next(&mut feedback_loop);
+         }
++        if capabilities.raster_order {
++            features = features.push_next(&mut raster_order);
++        }
+         if enabled(ash::khr::vertex_attribute_divisor::NAME)
+             || enabled(ash::ext::vertex_attribute_divisor::NAME)
+         {
+@@ -860,7 +871,10 @@ impl Device {
              properties.properties.limits.timestamp_period,
              families[family as usize].timestamp_valid_bits,
          );
@@ -92,7 +119,7 @@ index cc3ef21..cd3aa42 100644
          // SAFETY: the device was made from `raw` with `capabilities.extensions`.
          let imports = unsafe {
              Imports::new(
-@@ -941,6 +947,9 @@ impl Device {
+@@ -941,6 +955,9 @@ impl Device {
              arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
          };
@@ -102,7 +129,7 @@ index cc3ef21..cd3aa42 100644
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -978,6 +987,7 @@ impl Device {
+@@ -978,10 +995,12 @@ impl Device {
              coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
              device_local,
              unified_memory,
@@ -110,7 +137,12 @@ index cc3ef21..cd3aa42 100644
              counters,
              ticks,
              calibrated,
-@@ -2031,6 +2041,14 @@ impl Core {
+             feedback_loop: capabilities.feedback_loop,
++            raster_order: capabilities.raster_order,
+             render_passes,
+             fault,
+             mesh,
+@@ -2031,6 +2050,14 @@ impl Core {
          self.unified_memory
      }
  
@@ -127,7 +159,7 @@ index cc3ef21..cd3aa42 100644
      /// Err: what [`Pool::take`] returns; [`Limit::BlockLen`](crate::Limit::BlockLen) past the
 diff --git a/crates/metal2vulkan-runtime/src/driver_guard.rs b/crates/metal2vulkan-runtime/src/driver_guard.rs
 new file mode 100644
-index 0000000..f8ade45
+index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c035163298f4abd55
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/driver_guard.rs
 @@ -0,0 +1,173 @@
@@ -305,7 +337,7 @@ index 0000000..f8ade45
 +    Ok(call())
 +}
 diff --git a/crates/metal2vulkan-runtime/src/fill.rs b/crates/metal2vulkan-runtime/src/fill.rs
-index 066945f..b2b179e 100644
+index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb914911353 100644
 --- a/crates/metal2vulkan-runtime/src/fill.rs
 +++ b/crates/metal2vulkan-runtime/src/fill.rs
 @@ -13,6 +13,50 @@ use ash::vk;
@@ -387,7 +419,7 @@ index 066945f..b2b179e 100644
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ce0d171..d940f97 100644
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..fca691fced8e29da2c46ac336ac3f0c44ead5fa5 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -31,7 +31,6 @@ pub const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::portability_enume
@@ -398,7 +430,44 @@ index ce0d171..d940f97 100644
      ash::ext::line_rasterization::NAME,
  ];
  
-@@ -618,7 +617,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -152,6 +151,15 @@ const _: () = {
+ /// (`Capabilities::feedback_loop`).
+ pub const ATTACHMENT_READ_EXTENSIONS: &[&CStr] = &[ash::ext::attachment_feedback_loop_layout::NAME];
+ 
++/// The device extension of rasterization-order attachment access
++/// (`VK_EXT_rasterization_order_attachment_access`): device creation enables it, with its colour
++/// feature, where the device lists it and reports the feature. With it a subpass whose draws read
++/// their colour attachments in place orders a fragment's read after every earlier fragment of the
++/// same draw that covers its pixel, as Metal orders them in primitive order, in place of Vulkan's
++/// order between draws alone.
++pub const RASTER_ORDER_EXTENSIONS: &[&CStr] =
++    &[ash::ext::rasterization_order_attachment_access::NAME];
++
+ /// The device extension of a sampler's border colour through a view's component mapping
+ /// (`VK_EXT_border_color_swizzle`), after `VK_EXT_custom_border_color`, which it requires and of
+ /// which no feature is enabled: device creation enables both, with the border swizzle's two
+@@ -441,6 +449,10 @@ pub struct Features {
+     /// and `VK_EXT_vertex_attribute_divisor` (the same structure): read and enabled only where the
+     /// device lists one of them, and then only the step-rate feature.
+     pub divisor: vk::PhysicalDeviceVertexAttributeDivisorFeaturesKHR<'static>,
++    /// `VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT`, of
++    /// `VK_EXT_rasterization_order_attachment_access`: read where the device lists it, and
++    /// enabled, its colour feature, where it reports that ([`RASTER_ORDER_EXTENSIONS`]).
++    pub raster_order: vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT<'static>,
+     /// `VkPhysicalDeviceBorderColorSwizzleFeaturesEXT`, of `VK_EXT_border_color_swizzle`: read
+     /// where the device lists it, and enabled, both features, where it reports
+     /// `borderColorSwizzleFromImage` ([`BORDER_SWIZZLE_EXTENSIONS`]).
+@@ -525,6 +537,9 @@ macro_rules! feature {
+     (@structure divisor) => {
+         "VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR"
+     };
++    (@structure raster_order) => {
++        "VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT"
++    };
+     (@structure border_swizzle) => {
+         "VkPhysicalDeviceBorderColorSwizzleFeaturesEXT"
+     };
+@@ -618,7 +633,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      feature!(core.shader_int16 => ShaderInt16),
      feature!(vulkan12.shader_int8 => ShaderInt8),
      feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
@@ -406,7 +475,7 @@ index ce0d171..d940f97 100644
      feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
      feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
      feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
-@@ -815,6 +813,11 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
+@@ -815,6 +829,11 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
  /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
  pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
  
@@ -418,7 +487,21 @@ index ce0d171..d940f97 100644
  /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
  /// creation enables where the device lists the extension and reports it: a fragment function whose
  /// group operations read, combine or count other lanes runs its quads whole
-@@ -930,6 +933,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+@@ -844,6 +863,13 @@ pub(crate) const PIXEL_INTERLOCK: &[Feature] =
+ pub(crate) const BARYCENTRICS: &[Feature] =
+     &[feature!(barycentric.fragment_shader_barycentric => FragmentShaderBarycentric)];
+ 
++/// The colour feature of `VK_EXT_rasterization_order_attachment_access`
++/// ([`RASTER_ORDER_EXTENSIONS`]): enabled where the device lists the extension and reports it.
++pub(crate) const RASTER_ORDER: &[Feature] = &[feature!(
++    raster_order.rasterization_order_color_attachment_access
++        => RasterizationOrderColorAttachmentAccess
++)];
++
+ /// The features of `VK_EXT_border_color_swizzle` ([`BORDER_SWIZZLE_EXTENSIONS`]): enabled together
+ /// where the device lists the extensions and reports `borderColorSwizzleFromImage` (Vulkan requires
+ /// `borderColorSwizzle` of a device that lists it), and neither otherwise. No answer chooses a
+@@ -930,6 +956,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
      MIN_LOD_CLAMPS,
      FILL_MODES,
      ALPHA_TO_ONE,
@@ -426,7 +509,54 @@ index ce0d171..d940f97 100644
      QUAD_CONTROL,
      PIXEL_INTERLOCK,
      BARYCENTRICS,
-@@ -1533,11 +1537,6 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1180,6 +1207,12 @@ pub struct Capabilities {
+     /// whose functions can read a texture take. Where it does not hold, a draw reads through a
+     /// copy of the image, and every pass renders through a render pass object.
+     pub feedback_loop: bool,
++    /// The colour feature of [`RASTER_ORDER_EXTENSIONS`] holds: a subpass whose draws read their
++    /// colour attachments in place takes the rasterization-order flag, and the pipelines of such a
++    /// pass the matching colour-blend flag, so a fragment's read answers every earlier fragment of
++    /// its own draw that covers its pixel, as Metal's does. Read only where
++    /// [`feedback_loop`](Self::feedback_loop) does not hold, whose feedback layout orders the same.
++    pub raster_order: bool,
+     /// The features device creation enables: every one the floor requires, each of the optional,
+     /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
+     /// and fault-report ones the device reports, the attachment-read ones where
+@@ -1337,6 +1370,7 @@ unsafe fn query(
+         let feedback_loop_listed = listed(ash::ext::attachment_feedback_loop_layout::NAME);
+         let divisor_listed = listed(ash::khr::vertex_attribute_divisor::NAME)
+             || listed(ash::ext::vertex_attribute_divisor::NAME);
++        let raster_order_listed = listed(ash::ext::rasterization_order_attachment_access::NAME);
+         let border_swizzle_listed = listed(ash::ext::border_color_swizzle::NAME);
+         let linear_attachment_listed = listed(ash::nv::linear_color_attachment::NAME);
+         let fault_listed = listed(ash::ext::device_fault::NAME);
+@@ -1361,6 +1395,7 @@ unsafe fn query(
+             portability,
+             feedback_loop,
+             divisor,
++            raster_order,
+             border_swizzle,
+             linear_attachment,
+             fault,
+@@ -1403,6 +1438,9 @@ unsafe fn query(
+         if divisor_listed {
+             features = features.push_next(&mut *divisor);
+         }
++        if raster_order_listed {
++            features = features.push_next(&mut *raster_order);
++        }
+         if border_swizzle_listed {
+             features = features.push_next(&mut *border_swizzle);
+         }
+@@ -1447,6 +1485,7 @@ unsafe fn query(
+         portability.p_next = std::ptr::null_mut();
+         feedback_loop.p_next = std::ptr::null_mut();
+         divisor.p_next = std::ptr::null_mut();
++        raster_order.p_next = std::ptr::null_mut();
+         border_swizzle.p_next = std::ptr::null_mut();
+         linear_attachment.p_next = std::ptr::null_mut();
+         fault.p_next = std::ptr::null_mut();
+@@ -1533,11 +1572,6 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      if let Err(lacking) = choose(&device.memory, u32::MAX) {
          missing.extend(lacking);
      }
@@ -438,7 +568,7 @@ index ce0d171..d940f97 100644
      let Some((queue_family, _)) = family.filter(|_| missing.is_empty()) else {
          return Err(BelowFloor { missing });
      };
-@@ -1546,6 +1545,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1546,6 +1580,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          .chain(MIN_LOD_CLAMPS)
          .chain(FILL_MODES)
          .chain(ALPHA_TO_ONE)
@@ -446,7 +576,7 @@ index ce0d171..d940f97 100644
          .chain(QUAD_CONTROL)
          .chain(PIXEL_INTERLOCK)
      {
-@@ -1553,6 +1553,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1553,6 +1588,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      }
      let listed =
          |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
@@ -457,7 +587,29 @@ index ce0d171..d940f97 100644
      // The floor's limits hold the sampled-texture array's second elements
      // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
      let attachment_reads = true;
-@@ -1629,6 +1633,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1563,6 +1602,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+             *(feature.field)(&mut features) = vk::TRUE;
+         }
+     }
++    let raster_order = RASTER_ORDER_EXTENSIONS.iter().all(|&name| listed(name))
++        && (RASTER_ORDER.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
++    if raster_order {
++        for feature in RASTER_ORDER {
++            *(feature.field)(&mut features) = vk::TRUE;
++        }
++    }
+     let border_swizzle = BORDER_SWIZZLE_EXTENSIONS.iter().all(|&name| listed(name))
+         && (BORDER_SWIZZLE.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
+     if border_swizzle {
+@@ -1621,6 +1667,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+         texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
+         attachment_reads,
+         feedback_loop,
++        raster_order,
+         features,
+         extensions: DEVICE_EXTENSIONS
+             .iter()
+@@ -1629,7 +1676,12 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
                      .iter()
                      .filter(|&&extension| listed(extension)),
              )
@@ -466,10 +618,12 @@ index ce0d171..d940f97 100644
 +                    .filter(|_| calibrated_timestamps),
 +            )
              .chain(ATTACHMENT_READ_EXTENSIONS.iter().filter(|_| feedback_loop))
++            .chain(RASTER_ORDER_EXTENSIONS.iter().filter(|_| raster_order))
              .chain(BORDER_SWIZZLE_EXTENSIONS.iter().filter(|_| border_swizzle))
              .chain(BARYCENTRIC_EXTENSIONS.iter().filter(|_| barycentric))
+             .chain(
 diff --git a/crates/metal2vulkan-runtime/src/instance.rs b/crates/metal2vulkan-runtime/src/instance.rs
-index 86ea85b..e6da6f5 100644
+index 86ea85bb8750c9a618a04786fb2d3a8a9c3821bf..e6da6f52ca0eeec6c9e93854dd7d2ca248eae4b3 100644
 --- a/crates/metal2vulkan-runtime/src/instance.rs
 +++ b/crates/metal2vulkan-runtime/src/instance.rs
 @@ -219,14 +219,19 @@ unsafe fn load(path: Option<&Path>) -> Result<ash::Entry, ash::LoadingError> {
@@ -500,7 +654,7 @@ index 86ea85b..e6da6f5 100644
  
  /// The names of the instance extensions `listed` holds.
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index e9d61d2..cc2e03c 100644
+index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
 @@ -27,6 +27,7 @@ mod d3d11;
@@ -511,8 +665,33 @@ index e9d61d2..cc2e03c 100644
  mod encoder;
  mod error;
  mod event;
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 45de8de36205079ee291d19411ce04e9ca03bf13..bafad22aa5d8cd13461cf42a05612253d3e3e384 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1556,6 +1556,20 @@ fn target(
+     resolve: Option<Box<Resolve>>,
+ ) -> Result<Target, Error> {
+     let (load, store) = ops(load, store)?;
++    // A colour the pass does not load (`DontCare`) begins cleared to zero bits. A fragment
++    // function may read such a colour (`[[color(n)]]`) before any draw of the pass writes it, and
++    // an Apple GPU answers zeros there, which a program like Core Animation's compositor relies
++    // on: its passes attach scratch colours they neither load nor store and read them at their
++    // first draw. Vulkan's `DONT_CARE` leaves what the memory last held, which a tiled GPU
++    // (Adreno) hands to that read as it is. A clear costs a tiled GPU a fill of its tile memory
++    // and no read of the image. The clear value the caller gave a colour it does not load is the
++    // default, zero.
++    let load = match load == vk::AttachmentLoadOp::DONT_CARE
++        && attachment.aspects == vk::ImageAspectFlags::COLOR
++    {
++        true => vk::AttachmentLoadOp::CLEAR,
++        false => load,
++    };
+     let layout = match attachment.home {
+         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
+         home => home,
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 501fde8..4fb4d3c 100644
+index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc474976339 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
 @@ -1781,10 +1781,23 @@ pub(crate) fn made_through_cache(
@@ -541,10 +720,35 @@ index 501fde8..4fb4d3c 100644
      core.counters.count(Metric::PipelinesCreated);
      core.counters.rise(Gauge::Pipelines);
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 63b1cdd..655b666 100644
+index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154d640d479 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2909,12 +2909,37 @@ impl RenderCompiled {
+@@ -2850,6 +2850,15 @@ impl RenderCompiled {
+         if let Some(op) = fixed.logic_op {
+             blend = blend.logic_op_enable(true).logic_op(op);
+         }
++        // Of the own inputs form on a device with the rasterization-order feature: the flag its
++        // subpass's matches (`crate::render_pass`), under which a fragment's colour read answers
++        // every earlier fragment of its own draw that covers its pixel, as Metal's does.
++        let ordered_blend = inputs && self.bare.is_some() && core.raster_order;
++        if ordered_blend {
++            blend = blend.flags(
++                vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
++            );
++        }
+         // A state without rasterization takes its discard as dynamic state, which the encoder sets
+         // at each bind: a static discard would leave the fragment shader and output state out of
+         // the pipeline, its attachment formats and the dynamic depth, stencil and blend state above
+@@ -2890,7 +2899,7 @@ impl RenderCompiled {
+             _ => (self.pass.as_ref(), self.draws.inputs),
+         };
+         info = match pass {
+-            Some(pass) => info.render_pass(pass.handle()).subpass(0),
++            Some(pass) => info.render_pass(pass.handle()).subpass(pass.subpass()),
+             None => info.push_next(&mut rendering),
+         };
+         let mut info = info
+@@ -2909,12 +2918,37 @@ impl RenderCompiled {
          if topology == vk::PrimitiveTopology::PATCH_LIST {
              info = info.tessellation_state(&tessellation);
          }
@@ -584,7 +788,7 @@ index 63b1cdd..655b666 100644
      }
  }
  
-@@ -2973,6 +2998,13 @@ fn stage_module(
+@@ -2973,6 +3007,13 @@ fn stage_module(
      // translator's are, for the features device creation enabled.
      let module = unsafe { core.device.create_shader_module(&info, None) }
          .map_err(Error::vulkan("vkCreateShaderModule"))?;
@@ -599,10 +803,22 @@ index 63b1cdd..655b666 100644
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456..64d2b76 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..44adc4b29ee778bdb1660018473772dd6fc933d4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -4617,7 +4617,15 @@ impl RenderCommandEncoder {
+@@ -2570,7 +2570,10 @@ impl RenderCommandEncoder {
+         let core = &*self.core;
+         let building = (self.building.as_mut())
+             .expect("an encoder holds its command buffer's recording until it ends");
+-        if self.in_place_owed {
++        // The rendering's first draw that reads in place pays it too: Vulkan orders the
++        // attachment's load before the draw's input attachment read, and the barrier makes that
++        // order explicit on tiled GPUs whose drivers need it.
++        if self.in_place_owed || !self.drew {
+             let barrier = [vk::MemoryBarrier2::default()
+                 .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                 .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+@@ -4617,7 +4620,15 @@ impl RenderCommandEncoder {
              // format query made the plane so (`Plan::plane_loop`).
              if draws.planes_fetched.binary_search(&color).is_ok() {
                  let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
@@ -619,7 +835,7 @@ index 61b0456..64d2b76 100644
                  if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
                      return fetched();
                  }
-@@ -5123,7 +5131,7 @@ impl RenderCommandEncoder {
+@@ -5123,7 +5134,7 @@ impl RenderCommandEncoder {
          let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
          let moved = &self.moved;
          let mut back: Vec<vk::ImageMemoryBarrier2> = (self.pass.targets())
@@ -628,8 +844,199 @@ index 61b0456..64d2b76 100644
              .map(|t| t.barrier(t.layout, t.attachment.home))
              .chain(
                  moved
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 6613f2ea0c326f154f0f0bd81895e1574b968384..8f991b1ca3d0eaad5b5ac0d88454fc66f835d0ed 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -5,15 +5,20 @@
+ //! dynamic rendering, and makes every render pipeline against a render pass object of its
+ //! attachments' formats and samples ([`RenderPasses::compat`]), in one of two forms:
+ //!
+-//! - Own inputs: the subpass takes each colour attachment below
++//! - Own inputs: the drawing subpass takes each colour attachment below
+ //!   [`IN_PLACE_COLORS`], but a second plane, as the
+ //!   input attachment of the same index too, in the general layout, the one Vulkan leaves a colour
+ //!   and input attachment of one subpass (`VUID-VkSubpassDescription2-layout-02528`), and depends
+ //!   on itself, from colour attachment writes to input attachment reads, by region, so a barrier
+-//!   may be recorded inside it. A pass takes it where each colour it attaches below that bound is
+-//!   its own input ([`own_input`]): its view takes the input attachment usage and the pass renders
+-//!   it in place. A draw of it reads such a colour at its own pixel in place
+-//!   (`crate::render_encoder`).
++//!   may be recorded inside it. A single-sample pass of this form with two or more colour
++//!   attachments prepends an empty subpass 0 that references the pass's attachments and feeds the
++//!   drawing subpass (subpass 1) through a by-region dependency, so attachment loads complete in
++//!   subpass 0 and tile-based renderers stay on their on-chip tile path across load and input
++//!   attachment reads; single-sample passes carry no resolve attachments, so render pass
++//!   compatibility across both subpasses holds (Vulkan 1.4, section 8.3). A pass takes it where
++//!   each colour it attaches below that bound is its own input ([`own_input`]): its view takes the
++//!   input attachment usage and the pass renders it in place. A draw of it reads such a colour at
++//!   its own pixel in place (`crate::render_encoder`).
+ //! - No inputs: the subpass takes no input attachment and has no dependency. Every other pass
+ //!   takes it, and a draw of it reads an attachment through the copy form.
+ //!
+@@ -188,6 +193,22 @@ impl Shape {
+         shape
+     }
+ 
++    /// Whether this render pass object prepends an empty subpass 0 before its drawing subpass:
++    /// a single-sample pass of the own inputs form with two or more colour attachments.
++    ///
++    /// Single-sample passes have no resolve attachments, so a pipeline's compatibility object and
++    /// each pass's object keep identical attachment references across both subpasses (Vulkan 1.4,
++    /// section 8.3). Separating attachment loads (subpass 0) from in-place input attachment reads
++    /// (subpass 1) through a by-region dependency keeps tile-based renderers on their on-chip tile
++    /// path across load and `subpassLoad`.
++    pub(crate) fn two_subpasses(&self) -> bool {
++        self.inputs.is_some()
++            && self.colors.iter().flatten().count() >= 2
++            && self.resolves.is_empty()
++            && self.depth_stencil_resolve.is_none()
++            && (self.attachments.iter()).all(|a| a.samples == vk::SampleCountFlags::TYPE_1)
++    }
++
+     /// Makes the render pass object on `core`'s device.
+     ///
+     /// Err: [`Error::Vulkan`] where it cannot be made.
+@@ -235,6 +256,16 @@ impl Shape {
+             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+             .color_attachments(&colors)
+             .input_attachments(&inputs);
++        // With the rasterization-order feature, the own inputs form's subpass orders a fragment's
++        // colour read after every earlier fragment of its own draw that covers its pixel, as Metal
++        // orders them in primitive order; the pipelines of such a pass take the matching
++        // colour-blend flag (`crate::render`). Vulkan then asks for no self-dependency.
++        let ordered = self.inputs.is_some() && core.raster_order;
++        if ordered {
++            subpass = subpass.flags(
++                vk::SubpassDescriptionFlags::RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_EXT,
++            );
++        }
+         if !resolves.is_empty() {
+             subpass = subpass.resolve_attachments(&resolves);
+         }
+@@ -250,35 +281,79 @@ impl Shape {
+                 .depth_stencil_resolve_attachment(resolved);
+             subpass = subpass.push_next(&mut resolve);
+         }
+-        // The own inputs form's one dependency, of the subpass on itself: a barrier recorded
+-        // inside it orders its colour attachment writes before its input attachment reads, by
+-        // region (`VUID-VkSubpassDependency2-srcSubpass-06810`).
++        let two_subpasses = self.two_subpasses();
++        let active = u32::from(two_subpasses);
++        // The own inputs form's self-dependency on the drawing subpass: a barrier recorded inside
++        // it orders its colour attachment writes before its input attachment reads, by region
++        // (`VUID-VkSubpassDependency2-srcSubpass-06810`).
+         let dependency = vk::SubpassDependency2::default()
+-            .src_subpass(0)
+-            .dst_subpass(0)
++            .src_subpass(active)
++            .dst_subpass(active)
+             .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+             .dst_stage_mask(vk::PipelineStageFlags::FRAGMENT_SHADER)
+             .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+             .dst_access_mask(vk::AccessFlags::INPUT_ATTACHMENT_READ)
+             .dependency_flags(vk::DependencyFlags::BY_REGION);
+-        let subpasses = [subpass];
+-        let dependencies = match self.inputs {
++        let mut subpasses = Vec::with_capacity(if two_subpasses { 2 } else { 1 });
++        if two_subpasses {
++            let mut load_subpass = vk::SubpassDescription2::default()
++                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
++                .color_attachments(&colors);
++            if let Some(depth_stencil) = &depth_stencil {
++                load_subpass = load_subpass.depth_stencil_attachment(depth_stencil);
++            }
++            subpasses.push(load_subpass);
++        }
++        subpasses.push(subpass);
++        // Kept with the rasterization-order flag too, so a barrier the encoder records inside the
++        // subpass stays legal (`VUID-vkCmdPipelineBarrier2-None-07889`); the flag orders the reads
++        // without it.
++        let mut dependencies = match self.inputs {
+             Some(_) => vec![dependency],
+             None => Vec::new(),
+         };
++        if two_subpasses {
++            let mut src_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
++            let mut dst_stage = vk::PipelineStageFlags::FRAGMENT_SHADER
++                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
++            let mut src_access = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
++            let mut dst_access = vk::AccessFlags::INPUT_ATTACHMENT_READ
++                | vk::AccessFlags::COLOR_ATTACHMENT_READ
++                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
++            if depth_stencil.is_some() {
++                let ds_stage = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
++                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
++                src_stage |= ds_stage;
++                dst_stage |= ds_stage;
++                src_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
++                dst_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
++                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
++            }
++            dependencies.push(
++                vk::SubpassDependency2::default()
++                    .src_subpass(0)
++                    .dst_subpass(1)
++                    .src_stage_mask(src_stage)
++                    .dst_stage_mask(dst_stage)
++                    .src_access_mask(src_access)
++                    .dst_access_mask(dst_access)
++                    .dependency_flags(vk::DependencyFlags::BY_REGION),
++            );
++        }
+         let info = vk::RenderPassCreateInfo2::default()
+             .attachments(&attachments)
+             .subpasses(&subpasses)
+             .dependencies(&dependencies);
+         // SAFETY: the info is valid: each attachment's layout suits each reference to it, a colour
+-        // attachment that is an input attachment too in the general layout, and the dependency
+-        // is of the subpass on itself, in framebuffer-space stages, by region.
++        // attachment that is an input attachment too in the general layout, and every dependency
++        // uses framebuffer-space stages by region.
+         let pass = unsafe { core.device.create_render_pass2(&info, None) }
+             .map_err(Error::vulkan("vkCreateRenderPass2"))?;
+         core.counters.rise(Gauge::RenderPasses);
+         Ok(Arc::new(Object {
+             core: Arc::clone(core),
+             pass,
++            subpass: active,
+         }))
+     }
+ }
+@@ -289,12 +364,17 @@ impl Shape {
+ pub(crate) struct Object {
+     core: Arc<Core>,
+     pass: vk::RenderPass,
++    subpass: u32,
+ }
+ 
+ impl Object {
+     pub(crate) fn handle(&self) -> vk::RenderPass {
+         self.pass
+     }
++
++    pub(crate) fn subpass(&self) -> u32 {
++        self.subpass
++    }
+ }
+ 
+ impl Drop for Object {
+@@ -563,7 +643,12 @@ impl Begun {
+         let contents = vk::SubpassBeginInfo::default().contents(vk::SubpassContents::INLINE);
+         // SAFETY: as the caller states; the framebuffer was made with a render pass object
+         // compatible with both, of the pass's views; the render area is the framebuffer's.
+-        unsafe { device.cmd_begin_render_pass2(command, &info, &contents) };
++        unsafe {
++            device.cmd_begin_render_pass2(command, &info, &contents);
++            if object.subpass > 0 {
++                device.cmd_next_subpass2(command, &contents, &vk::SubpassEndInfo::default());
++            }
++        }
+     }
+ }
+ 
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 6610861..4e6038d 100644
+index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fba000e345 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
 @@ -1570,7 +1570,8 @@ impl Work {
@@ -643,7 +1050,7 @@ index 6610861..4e6038d 100644
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
-index d6945d8..463562a 100644
+index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201d3203667 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memory.rs
 @@ -13,10 +13,32 @@
@@ -680,8 +1087,38 @@ index d6945d8..463562a 100644
  #[test]
  fn a_zero_fill_fills_whole_words_and_copies_the_bytes_outside_them() {
      let fill = |fill: Option<(u64, u64)>, copies: &[(u64, u64)]| Plan {
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+index ac68cedef78b5f742e736ac7cd9c45f142593259..77c5bfa888998f0639e25aeb1d776356706b57ed 100644
+--- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+@@ -65,6 +65,25 @@ fn the_no_inputs_form_takes_no_input() {
+     assert!(inputs.is_none());
+ }
+ 
++#[test]
++fn single_sample_multi_colour_own_inputs_takes_two_subpasses() {
++    let one = |colors: &[vk::Format]| Form {
++        colors: colors.to_vec(),
++        planes: 0,
++        depth: D,
++        stencil: D,
++        samples: vk::SampleCountFlags::TYPE_1,
++    };
++    let multi = Shape::of(&one(&[A, B]), true);
++    assert!(multi.two_subpasses());
++    assert!(multi.resumed().two_subpasses());
++    assert!(Shape::of(&one(&[A, NONE, B]), true).two_subpasses());
++    assert!(!Shape::of(&one(&[A]), true).two_subpasses());
++    assert!(!Shape::of(&one(&[]), true).two_subpasses());
++    assert!(!Shape::of(&one(&[A, B]), false).two_subpasses());
++    assert!(!Shape::of(&form(&[A, B], 0, D, D), true).two_subpasses());
++}
++
+ #[test]
+ fn second_planes_are_colours_past_metal_s() {
+     let ([colors, _, depth_stencil], _) =
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 535f1ee..c171e1f 100644
+index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..c171e1f1387571e9ec05ee2582ae7757070e1748 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
 @@ -2253,11 +2253,19 @@ impl Device {
@@ -763,7 +1200,7 @@ index 535f1ee..c171e1f 100644
          let mapped = plan.second_of(d).and_then(|second| second.sampled);
          let element = match (mapped, image.sampled) {
 diff --git a/crates/metal2vulkan-runtime/src/times.rs b/crates/metal2vulkan-runtime/src/times.rs
-index b2841d6..f56fd0f 100644
+index b2841d6d4ac3aaa08d4a1d5b0697ab89fc1b9d88..f56fd0fd76ac31e40e1ec71a9ae9d604e7b7934d 100644
 --- a/crates/metal2vulkan-runtime/src/times.rs
 +++ b/crates/metal2vulkan-runtime/src/times.rs
 @@ -180,14 +180,15 @@ pub(crate) struct Calibration {
@@ -785,7 +1222,7 @@ index b2841d6..f56fd0f 100644
          let (values, _) = read.ok()?;
          let host = host_nanos(values[1])?;
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index ef4c699..4a4f123 100644
+index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..4a4f123dc831a0e5f850489fe125fbf736a881df 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
 @@ -277,7 +277,11 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
@@ -802,7 +1239,7 @@ index ef4c699..4a4f123 100644
          None
      };
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index ee62989..8057151 100644
+index ee6298998521e63469bd69ebe125d6f79957b6fc..80571513855ba2c661e971cfcb0132564609760f 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 @@ -1238,8 +1238,8 @@ fn check_outputs(

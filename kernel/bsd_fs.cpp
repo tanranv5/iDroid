@@ -986,7 +986,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       uint32_t uid = static_cast<uint32_t>(a[0]), gid = static_cast<uint32_t>(a[1]);
       if (n == B_settid_with_pid) {
         proc::Cred other;
-        if (!a[1]) uid = gid = 0xffffffffu;
+        if (!a[1]) uid = gid = proc::kAuthIdNone;
         else if (!proc::cred_of_pid(static_cast<int32_t>(a[0]), &other)) { *out = Sys::fail(d::ESRCH_); return true; }
         else uid = other.euid, gid = other.egid;
       }

@@ -1020,7 +1020,7 @@ struct HidService {
 };
 std::mutex g_hid_lock;
 std::vector<HidService> g_hid;   // the services with a client
-struct { bool down, from_edge; float x, y; } g_fingers[5];
+struct { bool down, from_edge; int source; float x, y; } g_fingers[5];
 
 // The service of a node (made on first use), or of a usage page. Lock held.
 HidService* hid_service(int node) {
@@ -1156,13 +1156,13 @@ constexpr uint32_t kHidOptAbsolute = 1;
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
 // finger event per contact.
 void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
-  if (finger >= 5 || phase > 2) return;
+  if (finger >= 5 || phase > 3) return;
   auto& f = g_fingers[finger];
   if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
   f.x = x < 0 ? 0 : x > 1 ? 1 : x;
   f.y = y < 0 ? 0 : y > 1 ? 1 : y;
-  f.down = phase != 2;
-  enum : uint32_t { kRange = 1, kTouch = 2, kPosition = 4, kFromEdgeTip = 1u << 11 };  // kIOHIDDigitizerEvent*
+  f.down = phase < 2;
+  enum : uint32_t { kRange = 1, kTouch = 2, kPosition = 4, kCancel = 1u << 7, kFromEdgeTip = 1u << 11 };  // kIOHIDDigitizerEvent*
   constexpr uint32_t kOptRange = 1u << 16, kOptTouch = 1u << 17, kOptDisplayIntegrated = 1u << 19;
   constexpr uint32_t kDigitizer = 11, kHand = 3, kFinger = 2;
   uint32_t change = phase == 1 ? kPosition : (kRange | kTouch);
@@ -1170,7 +1170,11 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
   constexpr float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
+  // The sensor keeps saying so for every report of that contact, to its lift: UIKit's edge pan
+  // recognizers read the flag from each sample, and one that needs some travel before it
+  // begins (the Home gesture from the bottom edge) fails on moves without it.
   if (phase == 0) f.from_edge = f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY;
+  if (phase == 3) change |= kCancel;
   if (f.from_edge) change |= kFromEdgeTip;
   bool any = false;
   for (auto& g : g_fingers) any |= g.down;
@@ -1247,8 +1251,24 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
 
 void input_from_host(const hostlink::Input& in) {
   std::lock_guard<std::mutex> hold(g_hid_lock);
-  if (in.kind == hostlink::Input::kTouch) {
-    if (HidService* d = hid_service_for_page(kUsagePageDigitizer)) touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+  if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kDisconnected) {
+    HidService* d = hid_service_for_page(kUsagePageDigitizer);
+    if (!d) return;
+    if (in.kind == hostlink::Input::kDisconnected) {
+      for (uint32_t i = 0; i < 5; ++i) {
+        auto& f = g_fingers[i];
+        if (f.down && f.source == in.source) touch_from_host(*d, i, 3, f.x, f.y, 0);
+      }
+      return;
+    }
+    if (in.a >= 5) return;
+    auto& f = g_fingers[in.a];
+    if (in.b == 0) {
+      // A new panel may already be taking input while the old connection is closing.
+      if (f.down) touch_from_host(*d, in.a, 3, f.x, f.y, in.time_ns);
+      f.source = in.source;
+    } else if (f.source != in.source) return;
+    touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
   } else if (in.kind == hostlink::Input::kKey) {
     if (HidService* d = hid_service_for_page(kUsagePageConsumer)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
   }

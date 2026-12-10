@@ -1,0 +1,75 @@
+# The one form for an issue. The logs are what make a report something we can act on: an
+# issue without them is labelled needs-logs and closed after a week (workflows/issues.yml).
+name: Bug report
+description: iDroid fails, hangs or crashes. With its logs.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you report**
+
+        - Most stuck first boots are answered already: read the [known issues](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md) first.
+        - Search [every issue, closed ones too](https://github.com/tiann/iDroid/issues?q=is%3Aissue). For the same problem, add your logs to the issue that is there.
+        - Questions, requests for a device and ideas go to [Discussions](https://github.com/tiann/iDroid/discussions).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I use the [latest release](https://github.com/tiann/iDroid/releases/latest). Coming from v0.1, I uninstalled it and prepared the firmware again.
+          required: true
+        - label: I read the known issues and searched the issues, closed ones too.
+          required: true
+        - label: Every check of the first-run guide passed (none is red).
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The version the settings show.
+      placeholder: "0.2"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Phone, processor, Android version
+      placeholder: "Xiaomi 15 Pro, Snapdragon 8 Elite (Adreno 830), Android 16"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it goes wrong
+      options:
+        - Downloading the firmware
+        - Preparing the firmware
+        - First boot (the Apple logo, or "Starting iOS for the first time")
+        - After the Home Screen shows
+        - Installing an IPA
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you saw, what you expected. A screenshot or a recording helps.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Long-press iDroid's icon → **Settings** → **Share logs**, and drop the ZIP file here. Share them after the problem and before opening the app again: each boot overwrites the log.
+      placeholder: Drop idroid-logs-*.zip here
+    validations:
+      required: true

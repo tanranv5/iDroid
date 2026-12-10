@@ -132,7 +132,7 @@ int guest_env(const char* gpath, const char** out) {
       // A later --guest-env of the same name replaces this one (ikernel.args, which follows
       // the app's options, overrides them): a guest's getenv finds the first of a name.
       const char* eq = strchr(g_guest_env[i], '=');
-      size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]);
+      size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]) + 1;
       bool replaced = false;
       for (int j = i + 1; j < g_nguest_env && !replaced; ++j)
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
@@ -713,18 +713,14 @@ static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
 Cred& cred() { return assumed() ? t_cred : self().cred; }
 
 int assume_identity(uint32_t uid, uint32_t gid) {
-  constexpr uint32_t kNone = 0xffffffffu;
-  constexpr uint32_t kKauthNone = ~0u - 100u;  // KAUTH_UID_NONE / KAUTH_GID_NONE (bsd/sys/kauth.h)
-  auto is_none = [](uint32_t v) { return v == kNone || v == kKauthNone; };
-  if (is_none(uid)) {  // back to the process's (XNU settid: only when assuming one)
+  if (self().cred.euid != 0) return d::EPERM_;
+  if (uid == kAuthIdNone) {
     if (!assumed()) return d::EPERM_;
     t_assumed_by = 0;
     return 0;
   }
-  if (assumed() || self().cred.euid != 0) return d::EPERM_;  // no nesting; superuser only
-  t_cred = self().cred;
-  t_cred.ruid = t_cred.euid = t_cred.svuid = uid;
-  if (!is_none(gid)) t_cred.rgid = t_cred.egid = t_cred.svgid = gid;
+  if (assumed()) return d::EPERM_;
+  t_cred = {uid, uid, uid, gid, gid, gid};
   t_assumed_by = self().pid;
   return 0;
 }

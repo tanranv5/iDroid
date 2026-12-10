@@ -31,6 +31,16 @@
 //               anti-aliased: colours 0 and 1 take the source plus the destination times one
 //               minus the source's alpha, and the functions write an alpha of one, so what the
 //               pass leaves does not change while the draw both blends and reads in place
+//       READ0   1: with THREE, the reading draws read colour 0 too and raise its red by a 64th,
+//               and every round after the first loads colour 0 in place of clearing it, as Core
+//               Animation's compositing pass loads its framebuffer: colour 0 carries the earlier
+//               rounds' draws. With OVERLAP, each of those draws is two triangles over each other
+//       TILES   K: with READ0, each reading draw is the target in tiles of 8 by 8 pixels, two
+//               triangles each, all of them K times over in one draw: each pixel is covered by K
+//               small triangles far apart in the draw, as a mesh's overlapping edges cover it
+//       DRAWS   N: with THREE, each cell's reading draws are N, in place of 1 to 3: with CELLS 1,
+//               N draws over the whole target in one pass, each reading what the one before left,
+//               as Core Animation's compositing pass draws its folders
 // One render pass (cleared, stored), the scissor set for each draw. Then the target is copied
 // to a texture the CPU reads. Prints the pixels that are not what Metal leaves; "done" where
 // none is.
@@ -78,6 +88,13 @@ int main(int argc, char** argv) {
     // anti-aliased edge. The functions write an alpha of one, so one minus it is zero and what
     // the pass leaves is the source alone: the expected pixels do not change.
     const BOOL blended = argc > 14 && atoi(argv[14]);
+    // READ0: with THREE, the reading draws read and raise colour 0 as well, which rounds after
+    // the first load, as Core Animation's compositing pass loads its framebuffer.
+    const BOOL read0 = three && argc > 15 && atoi(argv[15]);
+    // TILES: with READ0, the reading draws are small tiles, each pixel's K times over in one draw.
+    const int tiles = read0 && argc > 16 ? atoi(argv[16]) : 0;
+    // DRAWS: each cell's number of reading draws, in place of 1 to 3.
+    const int draws_each = three && argc > 17 ? atoi(argv[17]) : 0;
     const BOOL half = format == MTLPixelFormatRGBA16Float;
     if (!half && format != MTLPixelFormatBGRA8Unorm) return fail("formats 115 and 80 only", nil);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -91,8 +108,10 @@ int main(int argc, char** argv) {
     if (!library) return fail("no library", error);
     id<MTLRenderPipelineState> (^pipeline)(NSString*) = ^id<MTLRenderPipelineState>(NSString* fragment) {
       MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
-      const BOOL twice = overlap && [fragment hasPrefix:@"fetch"];
-      d.vertexFunction = [library newFunctionWithName:twice ? @"whole_vertex_twice" : @"whole_vertex"];
+      const BOOL twice = overlap && ([fragment hasPrefix:@"fetch"] || (read0 && [fragment hasPrefix:@"carry"]));
+      const BOOL tiled = tiles && [fragment hasPrefix:@"carry"];
+      d.vertexFunction = [library newFunctionWithName:tiled ? @"tiles_vertex"
+                                                      : twice ? @"whole_vertex_twice" : @"whole_vertex"];
       d.fragmentFunction = [library newFunctionWithName:fragment];
       d.colorAttachments[0].pixelFormat = format;
       if (three) {
@@ -118,7 +137,8 @@ int main(int argc, char** argv) {
     };
     id<MTLRenderPipelineState> fill = pipeline(three ? @"seed_three" : @"tri_fragment_buffer");
     id<MTLRenderPipelineState> fetch =
-        pipeline(three ? (short_pass ? @"carry_three_short" : @"carry_three") : @"fetch_fragment");
+        pipeline(three ? (short_pass ? @"carry_three_short" : read0 ? @"carry_three_read0" : @"carry_three")
+                       : @"fetch_fragment");
     // Writes colour 0 alone, in a pipeline of the pass's three formats.
     id<MTLRenderPipelineState> only0 = mixed ? pipeline(@"tri_fragment_buffer") : nil;
     if (!fill || !fetch || (mixed && !only0)) return 1;
@@ -179,19 +199,22 @@ int main(int argc, char** argv) {
       colour[i * 4 + 3] = 1;
     }
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    printf("metalfetch: %lux%lu, format %lu, %dx%d cells%s%s%s%s%s%s%s\n", (unsigned long)width,
+    printf("metalfetch: %lux%lu, format %lu, %dx%d cells%s%s%s%s%s%s%s%s\n", (unsigned long)width,
            (unsigned long)height, (unsigned long)format, cells, cells,
            over_surface ? ", over a surface" : heaped ? ", in a heap" : "",
            three ? (short_pass ? ", three colours, two attached" : ", three attachments") : "",
            overlap ? ", overlapping triangles in one draw" : "",
            plain ? ", private scratch" : "", mixed ? ", mixed with colour-0 draws" : "",
-           noseed ? ", nothing written first" : "", blended ? ", the reading draws blend" : "");
+           noseed ? ", nothing written first" : "", blended ? ", the reading draws blend" : "",
+           read0 ? (tiles ? ", colour 0 read and loaded, in small tiles" : ", colour 0 read and loaded") : "");
     int bad_total = 0;
     for (int round = 0; round < rounds; ++round) {
       id<MTLCommandBuffer> cb = [queue commandBuffer];
       MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
       rp.colorAttachments[0].texture = target;
-      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      // READ0: each round after the first loads what the one before left, as Core Animation's
+      // compositing pass loads its framebuffer.
+      rp.colorAttachments[0].loadAction = read0 && round > 0 ? MTLLoadActionLoad : MTLLoadActionClear;
       rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
       rp.colorAttachments[0].storeAction = MTLStoreActionStore;
       for (int i = 0; three && i < (short_pass ? 1 : 2); ++i) {
@@ -211,14 +234,20 @@ int main(int argc, char** argv) {
         MTLScissorRect r = {(i % cells) * cw + cw / 8, (i / cells) * ch + ch / 8, cw - cw / 4, ch - ch / 4};
         [re setScissorRect:r];
         if (three) {  // the cell's own number of draws, each reading what the one before left
-          for (int d = 0; d < 1 + i % 3; ++d) {
+          for (int d = 0; d < (draws_each ? draws_each : 1 + i % 3); ++d) {
             if (mixed) {  // a draw that writes colour 0 alone, between the reading ones
               [re setRenderPipelineState:only0];
               [re setFragmentBuffer:colours offset:16 * i atIndex:0];
               [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             }
             [re setRenderPipelineState:fetch];
-            [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            if (tiles) {
+              const uint32_t grid[2] = {(uint32_t)(width / 8), (uint32_t)(height / 8)};
+              [re setVertexBytes:grid length:sizeof grid atIndex:1];
+              [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 * grid[0] * grid[1] * tiles];
+              continue;
+            }
+            [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:read0 && overlap ? 6 : 3];
           }
           continue;
         }
@@ -246,7 +275,7 @@ int main(int argc, char** argv) {
           const NSUInteger ix = x - cx * cw, iy = y - cy * ch;
           const BOOL inside = ix >= cw / 8 && ix < cw / 8 + cw - cw / 4 && iy >= ch / 8 && iy < ch / 8 + ch - ch / 4;
           const int i = (int)(cy * cells + cx);
-          const int draws = 1 + i % 3;
+          const int draws = draws_each ? draws_each : 1 + i % 3;
           // Each fetch draw raises red by a quarter: twice where its two triangles overlap.
           const float red = overlap ? 0.75f : 0.5f;
           float want[4] = {inside ? red : 0, inside ? colour[i * 4 + 1] : 0, inside ? colour[i * 4 + 2] : 0, 1};
@@ -257,6 +286,12 @@ int main(int argc, char** argv) {
             // The colour-0-only draws overwrite colour 0, so only colours 1 and 2 carry the
             // chain; colour 0 is what the last fetch wrote from them.
             if (mixed) want[0] = inside ? draws * 0.125f : 0;
+            if (read0) {  // colour 0's red carries every round's draws; its green and blue are the chain's
+              const float steps = draws * (tiles ? tiles : overlap ? 2 : 1);
+              want[0] = inside ? (round + 1) * steps / 64.0f : 0;
+              want[1] = inside ? fminf(1, steps * 0.125f) : 0;
+              want[2] = inside ? fminf(1, steps * 0.25f) : 0;
+            }
           }
           float got[4];
           const uint8_t* p = pixels + (y * width + x) * texel;
