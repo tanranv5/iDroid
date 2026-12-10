@@ -66,7 +66,14 @@ final class Gpu {
                 b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
                 if (loader != null) {
                     b.environment().put("IDROID_VULKAN_LOADER", loader);
+                    // Disable Turnip UBWC on Android AImageReader swapchain buffers to avoid
+                    // top-band stripe corruption and flickering on Adreno 7xx (e.g. A740).
+                    b.environment().put("TU_DEBUG", "noubwc");
                     Log.i(TAG, "retrying GPU host with Mesa Turnip");
+                }
+                for (String kv : Kernel.lines(new File(home, "gpu-host.env"))) {
+                    int eq = kv.indexOf('=');
+                    if (eq > 0) b.environment().put(kv.substring(0, eq), kv.substring(eq + 1));
                 }
                 Process p = b.start();
                 for (int i = 0; i < 150 && p.isAlive(); i++) {
@@ -117,7 +124,10 @@ final class Gpu {
                         .redirectOutput(log);
                 b.environment().put("HOME", dir.getPath());
                 b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
-                if (loader != null) b.environment().put("IDROID_VULKAN_LOADER", loader);
+                if (loader != null) {
+                    b.environment().put("IDROID_VULKAN_LOADER", loader);
+                    b.environment().put("TU_DEBUG", "noubwc");
+                }
                 p = b.start();
                 for (int i = 0; i < 150 && p.isAlive(); i++) {
                     if (says(log, "listening on")) return Probe.YES;
