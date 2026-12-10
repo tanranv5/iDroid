@@ -511,31 +511,6 @@ index e9d61d2..cc2e03c 100644
  mod encoder;
  mod error;
  mod event;
-diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 45de8de..c2b2f67 100644
---- a/crates/metal2vulkan-runtime/src/pass.rs
-+++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1531,14 +1531,18 @@ fn planes(colors: &[Option<Target>], d: &RenderPassDescriptor) -> Result<Vec<Tar
-             },
-             LoadAction::Load | LoadAction::DontCare => vk::ClearValue::default(),
-         };
--        planes.push(target(
-+        let mut plane = target(
-             texture,
-             attachment,
-             c.load_action,
-             c.store_action,
-             clear,
-             None,
--        )?);
-+        )?;
-+        if texture.looped() {
-+            plane.layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
-+        }
-+        planes.push(plane);
-     }
-     Ok(planes)
- }
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
 index 501fde8..4fb4d3c 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
@@ -624,22 +599,35 @@ index 63b1cdd..655b666 100644
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456..f53e60e 100644
+index 61b0456..64d2b76 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -4617,7 +4617,11 @@ impl RenderCommandEncoder {
+@@ -4617,7 +4617,15 @@ impl RenderCommandEncoder {
              // format query made the plane so (`Plan::plane_loop`).
              if draws.planes_fetched.binary_search(&color).is_ok() {
                  let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
 -                let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
-+                let plane_hazard = TextureObject::object(texture)
++                let alpha = TextureObject::object(texture)
 +                    .alpha_plane()
-+                    .map_or(hazard, |alpha| alpha.hazard_id());
-+                let plane = (self.pass.planes.iter())
-+                    .find(|p| p.texture.hazard_id() == plane_hazard);
++                    .unwrap_or(texture);
++                let plane = (self.pass.planes.iter()).find(|p| {
++                    std::ptr::eq(
++                        TextureObject::object(&p.texture),
++                        TextureObject::object(alpha),
++                    )
++                });
                  if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
                      return fetched();
                  }
+@@ -5123,7 +5131,7 @@ impl RenderCommandEncoder {
+         let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+         let moved = &self.moved;
+         let mut back: Vec<vk::ImageMemoryBarrier2> = (self.pass.targets())
+-            .filter(|t| t.moves() && !moved.iter().any(|m| m.hazard == t.texture.hazard_id()))
++            .filter(|t| t.moves() && !moved.iter().any(|m| m.image == t.attachment.image))
+             .map(|t| t.barrier(t.layout, t.attachment.home))
+             .chain(
+                 moved
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
 index 6610861..4e6038d 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
@@ -693,24 +681,40 @@ index d6945d8..463562a 100644
  fn a_zero_fill_fills_whole_words_and_copies_the_bytes_outside_them() {
      let fill = |fill: Option<(u64, u64)>, copies: &[(u64, u64)]| Plan {
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 535f1ee..282df1b 100644
+index 535f1ee..c171e1f 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2515,7 +2515,12 @@ impl Device {
-             .and_then(|answered| {
-                 let planes = &answered.planes;
-                 let image = planes.plane.inner.imaged();
--                (planes.element.or(image.sampled)).map(|view| (view, image.home))
-+                let layout = if image.looped() {
-+                    vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-+                } else {
-+                    image.home
-+                };
-+                (planes.element.or(image.sampled)).map(|view| (view, layout))
-             })
-             .or_else(|| {
-                 (image.plane.as_ref())
-@@ -3240,6 +3245,11 @@ fn check_over(
+@@ -2253,11 +2253,19 @@ impl Device {
+                 (Some(named), vk::ImageLayout::UNDEFINED, plan.home())
+             }
+             Source::Over(buffer, offset, bytes_per_row, _) => {
+-                let checked =
++                let mut checked =
+                     check_over(core, &d, &shape, &mut plan, buffer, *offset, *bytes_per_row)?;
+                 if let (Err(cause), Unplaced::Refuse) = (checked, unplaced) {
+                     return Err(Error::Refused(Refusal::TextureNotInPlace { cause }));
+                 }
++                let mut home = plan.home();
++                if matches!(unplaced, Unplaced::CopyAlphaForFeedback)
++                    && core.feedback_loop
++                    && plan.attachment_reads
++                {
++                    checked = checked.and(Err(OverCause::Linear));
++                    home = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
++                }
+                 laid = checked.ok();
+                 let named = Named {
+                     buffer: Arc::clone(buffer.object()),
+@@ -2271,7 +2279,7 @@ impl Device {
+                         Err(cause) => Form::Copied(cause),
+                     },
+                 };
+-                (Some(named), vk::ImageLayout::UNDEFINED, plan.home())
++                (Some(named), vk::ImageLayout::UNDEFINED, home)
+             }
+         };
+         let (mut named, mut first, mut home) = (named, first, home);
+@@ -3240,6 +3248,11 @@ fn check_over(
          plan.linear_loop = true;
          plan.linear_loop = fits(linear_extent(core, shape, plan, laid.handle()));
      }
@@ -722,7 +726,7 @@ index 535f1ee..282df1b 100644
      // In place, on a device without the loop, its linear image takes the input attachment usage
      // where it renders a colour format, its tiling's features hold the colour attachment and the
      // query makes the image with it, so a render pass object's subpass takes it as its own input
-@@ -4469,7 +4479,10 @@ fn without_loop_where_unfit<T>(
+@@ -4469,7 +4482,10 @@ fn without_loop_where_unfit<T>(
      mut attempt: impl FnMut(&Plan) -> Result<T, Unmade>,
  ) -> Result<T, Unmade> {
      let made = attempt(plan);
@@ -734,6 +738,30 @@ index 535f1ee..282df1b 100644
          plan.linear_loop = false;
          plan.linear_inputs = false;
          return attempt(plan);
+@@ -4683,6 +4699,8 @@ enum Unplaced {
+     /// It makes the counted copy, an image of its own ([`Form::Copied`]):
+     /// [`Buffer::new_texture`].
+     Copy,
++    /// Two-plane over-buffer alpha plane needing feedback-loop layout consistency.
++    CopyAlphaForFeedback,
+     /// It refuses ([`Refusal::TextureNotInPlace`]): [`Buffer::new_texture_in_place`].
+     Refuse,
+ }
+@@ -8452,7 +8470,13 @@ impl Buffer {
+             swizzle: TextureSwizzleChannels::DEFAULT,
+             ..*d
+         };
+-        let alpha = self.texture_over(&alpha, Reach::Views, planes[1], Unplaced::Copy, None)?;
++        let alpha = self.texture_over(
++            &alpha,
++            Reach::Views,
++            planes[1],
++            Unplaced::CopyAlphaForFeedback,
++            None,
++        )?;
+         let image = alpha.inner.imaged();
+         let mapped = plan.second_of(d).and_then(|second| second.sampled);
+         let element = match (mapped, image.sampled) {
 diff --git a/crates/metal2vulkan-runtime/src/times.rs b/crates/metal2vulkan-runtime/src/times.rs
 index b2841d6..f56fd0f 100644
 --- a/crates/metal2vulkan-runtime/src/times.rs
