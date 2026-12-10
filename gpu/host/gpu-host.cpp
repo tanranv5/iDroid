@@ -2673,7 +2673,29 @@ class Host {
 
 }  // namespace
 
+// SIGTERM (Android's Process.destroy, a script's kill) ends the host after a quiesce, so the
+// library's caches are written once more (the pipeline cache keeps what this run compiled: a
+// driver whose compiles are slow, PowerVR's, otherwise compiles them again at every boot). A
+// thread of its own waits for the signal, blocked everywhere else before any thread starts:
+// the quiesce is not a call for a signal handler.
+static void exit_on_sigterm() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGTERM);
+  pthread_sigmask(SIG_BLOCK, &set, nullptr);
+  std::thread([set] {
+    int sig = 0;
+    while (sigwait(&set, &sig) != 0 || sig != SIGTERM) {
+    }
+    fprintf(stderr, "gpu-host: SIGTERM: quiescing, then exiting\n");
+    bool clean = rvg_quiesce_for_exit(5000);
+    fprintf(stderr, "gpu-host: quiesced (%s)\n", clean ? "clean" : "not clean");
+    _exit(0);
+  }).detach();
+}
+
 int main(int argc, char** argv) {
+  exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
   uint32_t mode_width = 1170, mode_height = 2532;
