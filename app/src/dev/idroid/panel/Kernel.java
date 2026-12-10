@@ -159,5 +159,5 @@ final class Kernel {
     }
 
     /** How long the GPU's host may take to write its caches and end (killAll). */
-    private static final long HOST_EXIT_MS = 3000;
+    private static final long HOST_EXIT_MS = 6000;
 }

@@ -85,7 +85,7 @@ final class Gpu {
                     }
                     Thread.sleep(100);
                 }
-                p.destroy();
+                if (!stopAttempt(p)) break;
             }
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
         } catch (IOException | InterruptedException e) {
@@ -136,14 +136,30 @@ final class Gpu {
                     Thread.sleep(100);
                 }
                 if (says(log, "listening on")) return Probe.YES;
-            } catch (IOException | InterruptedException e) {
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Probe.REFUSED;
+            } catch (IOException e) {
                 Log.w(TAG, "the GPU's host did not start", e);
             } finally {
-                if (p != null) p.destroy();
+                if (p != null && !stopAttempt(p)) return Probe.REFUSED;
             }
         }
         Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
         return Probe.REFUSED;
+    }
+
+    private static boolean stopAttempt(Process p) {
+        p.destroy();
+        try {
+            if (p.waitFor(6, java.util.concurrent.TimeUnit.SECONDS)) return true;
+            p.destroyForcibly();
+            return p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            p.destroyForcibly();
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */

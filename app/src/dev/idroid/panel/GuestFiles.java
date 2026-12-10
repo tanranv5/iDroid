@@ -31,8 +31,47 @@ final class GuestFiles {
 
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-        if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
+        if (installDaemons(c, root)) daemonJobs(c, root);
         shallowFramebuffer(root);
+        syncTimezone(root);
+    }
+
+    /** Points iOS's localtime symlink at the Android host's IANA timezone when present. */
+    private static void syncTimezone(File root) {
+        String tz = java.util.TimeZone.getDefault().getID();
+        if (tz == null || tz.isEmpty() || tz.contains("..") || tz.startsWith("/")) return;
+        File zone = new File(root, "usr/share/zoneinfo.default/" + tz);
+        if (!zone.isFile()) return;
+        String target = "/var/db/timezone/zoneinfo/" + tz;
+        File link = new File(root, "private/var/db/timezone/localtime");
+        try {
+            if (target.equals(android.system.Os.readlink(link.getPath()))) return;
+        } catch (android.system.ErrnoException ignored) {
+            // missing or not a symlink
+        }
+        try {
+            link.getParentFile().mkdirs();
+            File fresh = new File(link.getPath() + ".new");
+            fresh.delete();
+            android.system.Os.symlink(target, fresh.getPath());
+            if (!fresh.renameTo(link)) fresh.delete();
+        } catch (android.system.ErrnoException e) {
+            Log.w(TAG, "cannot sync timezone " + tz, e);
+        }
+    }
+
+    private static boolean installDaemons(Context c, File root) {
+        File libexec = new File(root, "usr/libexec");
+        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
+            if (copy(c, "assets/daemons/", libexec) < 0) return false;
+            if (apk.getEntry("assets/daemons/idroid-dns") == null) {
+                java.nio.file.Files.deleteIfExists(new File(libexec, "idroid-dns").toPath());
+            }
+            return true;
+        } catch (IOException e) {
+            Log.w(TAG, "cannot synchronize guest daemons", e);
+            return false;
+        }
     }
 
     /**
@@ -120,7 +159,7 @@ final class GuestFiles {
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot install " + prefix, e);
-            return 0;
+            return -1;
         }
         return files;
     }

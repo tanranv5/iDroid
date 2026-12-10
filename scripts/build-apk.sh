@@ -54,12 +54,15 @@ if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bu
   cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
   (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
     lib/arm64-v8a/libreims_vgpu_compile.so assets/gpu)
-  if [ -f build/gpu/turnip/libvulkan_turnip.so ] && [ -f build/gpu/turnip/libvulkan_freedreno.so ]; then
+  if [ -f build/gpu/turnip/libvulkan_turnip.so ] && [ -f build/gpu/turnip/libvulkan_freedreno.so ] \
+      && [ -f build/gpu/turnip/libhook_impl.so ] && [ -f build/gpu/turnip/libmain_hook.so ]; then
     for s in build/gpu/turnip/lib*.so; do
       "$STRIP" -o "$O/lib/arm64-v8a/$(basename "$s")" "$s" 2>/dev/null || cp "$s" "$O/lib/arm64-v8a/$(basename "$s")"
     done
     (cd "$O" && zip -q base.apk lib/arm64-v8a/libvulkan_turnip.so lib/arm64-v8a/libvulkan_freedreno.so \
       lib/arm64-v8a/libhook_impl.so lib/arm64-v8a/libmain_hook.so)
+  else
+    echo "build-apk.sh: incomplete build/gpu/turnip: skipping Turnip fallback libraries"
   fi
 else
   echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
