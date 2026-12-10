@@ -57,7 +57,6 @@ struct Proc {
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
-  char container[kContainerSize];
   Cred cred;                      // inherited by spawned children
   uint32_t persona;               // kNoPersona, or the persona it was spawned into (inherited)
   bool task_gone;                 // its task (port space) has been destroyed
@@ -263,7 +262,10 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     log_program(base ? base + 1 : path_buf);
   }
 
-  snprintf(self().container, sizeof self().container, "%s", data_container(envp));
+  if (!self().container[0]) {
+    const char* dc = data_container(envp);
+    if (dc[0]) snprintf(self().container, sizeof self().container, "%s", dc);
+  }
   ILOG(kLoad, "exec %s: pid %d parent %d host %d fd0 %s", path_buf, self().pid, self().ppid,
        getpid(), fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   iosurface::reset();
