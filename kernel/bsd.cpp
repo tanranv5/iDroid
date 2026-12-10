@@ -281,10 +281,11 @@ Sys do_fcntl(const uint64_t* a) {
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
     case 45:   // F_RDAHEAD
-    case 51:   // F_FULLFSYNC
-    case 85:   // F_BARRIERFSYNC
     case 101:  // F_SPECULATIVE_READ
       return Sys::ok();
+    case 51:   // F_FULLFSYNC
+    case 85:   // F_BARRIERFSYNC
+      return host(fsync(fd));
     case 59:   // F_ADDSIGS
     case 61:   // F_ADDFILESIGS
     case 97:   // F_ADDFILESIGS_RETURN (dyld: code signature registered; nothing to check)

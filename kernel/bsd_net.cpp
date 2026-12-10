@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <vector>
 
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -88,15 +89,28 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     uint32_t control_len, flags;
   };
   if (!vm::range_in_guest(addr, sizeof(Header))) return Sys::fail(d::EFAULT_);
+  if (receive) memobj::prepare_write(addr, sizeof(Header));
   auto& h = *gp<Header>(addr);
   if (h.count < 0 || h.count > 1024) return Sys::fail(d::EINVAL_);
+  const uint64_t iov_addr = reinterpret_cast<uint64_t>(h.iov);
+  if (h.count && !vm::range_in_guest(iov_addr, static_cast<size_t>(h.count) * sizeof(iovec)))
+    return Sys::fail(d::EFAULT_);
+  std::vector<iovec> iov(static_cast<size_t>(h.count));
+  if (h.count) memcpy(iov.data(), h.iov, iov.size() * sizeof(iovec));
+  for (const auto& v : iov) {
+    const uint64_t base = reinterpret_cast<uint64_t>(v.iov_base);
+    if (v.iov_len && !vm::range_in_guest(base, v.iov_len)) return Sys::fail(d::EFAULT_);
+    if (receive && v.iov_len) memobj::prepare_write(base, v.iov_len);
+  }
   msghdr msg{};
-  msg.msg_iov = h.iov;
-  msg.msg_iovlen = h.count;
+  msg.msg_iov = iov.data();
+  msg.msg_iovlen = iov.size();
   Address peer;
   if (h.name) {
     if (receive) {
-      if (!vm::range_in_guest(h.name, std::min(h.name_len, 28u))) return Sys::fail(d::EFAULT_);
+      size_t nlen = std::min(h.name_len, 28u);
+      if (!vm::range_in_guest(h.name, nlen)) return Sys::fail(d::EFAULT_);
+      if (nlen) memobj::prepare_write(h.name, nlen);
     } else if (int e = peer.read(h.name, h.name_len)) {
       return Sys::fail(e);
     }
@@ -108,12 +122,6 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     return host(sendmsg(fd, &msg, flags | MSG_NOSIGNAL));
   }
   ssize_t r = recvmsg(fd, &msg, flags);
-  if (r < 0 && errno == EFAULT) {
-    bool prepared = false;
-    for (size_t i = 0; i < msg.msg_iovlen; ++i)
-      prepared |= memobj::prepare_write(reinterpret_cast<uint64_t>(msg.msg_iov[i].iov_base), msg.msg_iov[i].iov_len);
-    if (prepared) r = recvmsg(fd, &msg, flags);
-  }
   if (r < 0) return Sys::fail(d::err(errno));
   if (h.name) {
     peer.len = msg.msg_namelen;
@@ -184,7 +192,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 4: opt = SO_REUSEADDR; break;
       case 8: opt = SO_KEEPALIVE; break;
       case 0x20: opt = SO_BROADCAST; break;
-      case 0x80: opt = SO_LINGER; break;
+      case 0x80:
+      case 0x1080: opt = SO_LINGER; break;
       case 0x200: opt = SO_REUSEPORT; break;
       case 0x1001: opt = SO_SNDBUF; break;
       case 0x1002: opt = SO_RCVBUF; break;
@@ -222,13 +231,30 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   } else if (!out_if) {
     return Sys::fail(d::ENOPROTOOPT_);
   }
-  if (!get && level == SOL_SOCKET && (opt == SO_SNDTIMEO || opt == SO_RCVTIMEO)) {
+  if (level == SOL_SOCKET && (opt == SO_SNDTIMEO || opt == SO_RCVTIMEO)) {
     struct DarwinTimeval { int64_t tv_sec; int32_t tv_usec; int32_t pad; };
-    if (a[4] < 12 || !vm::range_in_guest(a[3], sizeof(DarwinTimeval))) return Sys::fail(d::EFAULT_);
-    DarwinTimeval dtv{};
-    memcpy(&dtv, gp<void>(a[3]), sizeof dtv);
-    timeval ltv{static_cast<time_t>(dtv.tv_sec), static_cast<suseconds_t>(dtv.tv_usec)};
-    return host(setsockopt(fd, level, opt, &ltv, sizeof ltv));
+    if (!get) {
+      if (a[4] < sizeof(DarwinTimeval)) return Sys::fail(d::EINVAL_);
+      if (!vm::range_in_guest(a[3], sizeof(DarwinTimeval))) return Sys::fail(d::EFAULT_);
+      DarwinTimeval dtv{};
+      memcpy(&dtv, gp<void>(a[3]), sizeof dtv);
+      if (dtv.tv_sec < 0 || dtv.tv_usec < 0 || dtv.tv_usec >= 1000000) return Sys::fail(d::err(EDOM));
+      timeval ltv{static_cast<time_t>(dtv.tv_sec), static_cast<suseconds_t>(dtv.tv_usec)};
+      return host(setsockopt(fd, level, opt, &ltv, sizeof ltv));
+    }
+    auto* len = gp<socklen_t>(a[4]);
+    if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(DarwinTimeval)))
+      return Sys::fail(d::EFAULT_);
+    if (*len < sizeof(DarwinTimeval)) return Sys::fail(d::EINVAL_);
+    timeval ltv{};
+    socklen_t llen = sizeof ltv;
+    if (getsockopt(fd, level, opt, &ltv, &llen) < 0) return Sys::fail(d::err(errno));
+    DarwinTimeval dtv{static_cast<int64_t>(ltv.tv_sec), static_cast<int32_t>(ltv.tv_usec), 0};
+    memobj::prepare_write(a[3], sizeof dtv);
+    memcpy(gp<void>(a[3]), &dtv, sizeof dtv);
+    memobj::prepare_write(a[4], sizeof *len);
+    *len = sizeof dtv;
+    return Sys::ok();
   }
   if (!get) return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
   auto* len = gp<socklen_t>(a[4]);
@@ -370,6 +396,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         uint32_t dst_len;
       };
       if (!vm::range_in_guest(a[1], sizeof(Endpoints))) { *out = Sys::fail(d::EFAULT_); return true; }
+      if ((a[6] && !vm::range_in_guest(a[6], sizeof(uint64_t))) ||
+          (a[7] && !vm::range_in_guest(a[7], sizeof(uint32_t)))) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
       Endpoints ep;
       memcpy(&ep, gp<void>(a[1]), sizeof ep);
       if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
@@ -391,6 +422,16 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         if (!e && bind(fd, src.ptr(), src.len) < 0) e = d::err(errno);
       }
       *out = e ? Sys::fail(e) : connect_socket(fd, dst);
+      if (!out->err || out->err == d::EINPROGRESS_) {
+        if (a[6]) {
+          memobj::prepare_write(a[6], sizeof(uint64_t));
+          *gp<uint64_t>(a[6]) = 0;
+        }
+        if (a[7]) {
+          memobj::prepare_write(a[7], sizeof(uint32_t));
+          *gp<uint32_t>(a[7]) = 0;
+        }
+      }
       return true;
     }
     case B_bind: case B_connect: case B_connect_nocancel: {

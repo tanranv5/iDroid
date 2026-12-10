@@ -82,6 +82,7 @@ struct Knote {
   bool busy;                  // being produced (g_lock may be dropped meanwhile)
   bool dying;                 // being dropped (g_lock may be dropped meanwhile)
   bool defer_delete;          // a delete was answered EINPROGRESS (the owner acknowledges)
+  bool sock_connected;        // EVFILT_SOCK: NOTE_CONNECTED already delivered (stop watching EPOLLOUT)
   uint32_t wait_token;        // a SYNC_WAIT knote: its waiter's token (0 once the slot is reused)
   uint32_t delivered;         // events handed out (diagnostics)
   uint32_t activations;       // activate() calls: tells one that came while g_lock was dropped
@@ -295,7 +296,7 @@ uint32_t epoll_events(const Knote& k) {
   if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
   if (k.kev.filter == EVFILT_SOCK) {
     uint32_t ev = 0;
-    if (k.kev.fflags & 0x800) ev |= EPOLLOUT;     // NOTE_CONNECTED
+    if (!k.sock_connected && (k.kev.fflags & 0x800)) ev |= EPOLLOUT;  // NOTE_CONNECTED
     if (k.kev.fflags & 0x7000) ev |= EPOLLRDHUP;  // NOTE_DISCONNECTED | NOTE_CONNRESET | NOTE_READCLOSED
     return ev;
   }
@@ -336,11 +337,13 @@ void* epoll_main(void*) {
         if (!(events & (ready | EPOLLERR | EPOLLHUP))) continue;
         if (k.kev.filter == EVFILT_SOCK) {
           uint32_t fired = 0;
-          if (events & (EPOLLERR | EPOLLHUP)) fired |= 0x1000 | 0x2000;
-          if (events & EPOLLRDHUP) fired |= 0x1000 | 0x4000;
-          if (!fired && (events & EPOLLOUT)) fired |= 0x800;
+          if (events & EPOLLERR) fired |= 0x1000 | 0x2000;
+          if (events & EPOLLHUP) fired |= 0x1000;
+          if (events & EPOLLRDHUP) fired |= 0x4000;
+          if (!fired && !k.sock_connected && (events & EPOLLOUT)) fired |= 0x800;
           fired &= k.kev.fflags;
           if (!fired) continue;
+          if (fired & 0x800) k.sock_connected = true;
           k.in_epoll = false;
           k.fired = fired;
         } else {
@@ -680,8 +683,10 @@ int apply(int kq, const Kev& c) {
       case EVFILT_SOCK: {  // armed on connected sockets immediately, or by socket_connecting
         sockaddr_storage peer{};
         socklen_t plen = sizeof peer;
-        if ((c.fflags & 0x7000) && getpeername(static_cast<int>(c.ident), reinterpret_cast<sockaddr*>(&peer), &plen) == 0)
-          epoll_arm(i);
+        if (getpeername(static_cast<int>(c.ident), reinterpret_cast<sockaddr*>(&peer), &plen) == 0) {
+          k.sock_connected = !(c.fflags & 0x800);
+          if (epoll_events(k)) epoll_arm(i);
+        }
         break;
       }
       case EVFILT_USER:
@@ -738,7 +743,9 @@ int apply(int kq, const Kev& c) {
   if (c.flags & EV_DISABLE) k.enabled = false;
   if (c.flags & EV_ENABLE) {
     k.enabled = true;
-    if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE) epoll_arm(i);
+    if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
+        (k.kev.filter == EVFILT_SOCK && epoll_events(k)))
+      epoll_arm(i);
     if (k.kev.filter == EVFILT_MACHPORT) {
       uint32_t sz;
       temp_unlock();
@@ -904,7 +911,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
   } else if (k.kev.flags & (EV_DISPATCH | EV_ONESHOT)) {
     // XNU (EV_DISPATCH2 + ONESHOT): disabled, dropped by the owner's EV_DELETE.
     k.enabled = false;
-  } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE) {
+  } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
+             (k.kev.filter == EVFILT_SOCK && epoll_events(k))) {
     epoll_arm(i);
   }
   return true;

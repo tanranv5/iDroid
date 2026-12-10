@@ -1867,13 +1867,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         uint32_t env[2] = {};
         if (inband.size() >= 8) memcpy(env, inband.data(), 8);
         uint32_t cls_wanted = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
-        if (inband.size() <= 8 || env[0] != kWrappedKeyMagic || env[1] != cls_wanted ||
-            inband_out < inband.size() - 8) {
+        if (inband.size() <= 8 || inband.size() > 72 || env[0] != kWrappedKeyMagic || env[1] != cls_wanted) {
           out.ret = kIOReturnBadArgument;  // not a key wrapped here, or for another class
+          return true;
+        }
+        if (inband_out < inband.size() - 8) {
+          out.ret = kIOReturnNoSpace;
           return true;
         }
         inband_out = static_cast<uint32_t>(inband.size() - 8);
         obytes.assign(inband.begin() + 8, inband.end());
+      } else if (cls == "AppleKeyStore") {
+        out.ret = (selector == 7 || selector == 10) ? kIOReturnBadArgument : kIOReturnUnsupported;
+        return true;
       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
         // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
