@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "log.h"
+#include "loader.h"
 #include "vm.h"
 #include "threads.h"
 #include "ipc.h"
@@ -225,8 +226,15 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
       memcpy(out, v, 32);
       return 8;
     }
-    case 17:  // TASK_DYLD_INFO: all_image_info_addr, size, format (none registered)
-      return cap < 5 ? cap : 5;
+    case 17: {  // TASK_DYLD_INFO: all_image_info_addr, size, format (TASK_DYLD_ALL_IMAGE_INFO_64)
+      struct {
+        uint64_t addr, size;
+        int32_t format;
+      } info{loader::g_cache.dyld_all_image_info_addr, loader::g_cache.dyld_all_image_info_size, 1};
+      uint32_t n = cap < 5 ? cap : 5;
+      memcpy(out, &info, n * 4);
+      return n;
+    }
     case 20: {  // MACH_TASK_BASIC_INFO
       uint64_t v[5] = {memsize(), 64ull << 20, 64ull << 20, 0, 0};
       memcpy(out, v, 40);

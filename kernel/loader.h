@@ -13,6 +13,8 @@ struct SharedCache {
   uint8_t uuid[16] = {};
   uint64_t dyld_entry = 0;  // dyldInCacheEntry
   uint64_t dyld_mh = 0;     // dyldInCacheMH
+  uint64_t dyld_all_image_info_addr = 0;  // __DATA_DIRTY/__DATA,__all_image_info
+  uint64_t dyld_all_image_info_size = 0;
   uint64_t dev = 0, ino = 0;
   uint64_t dynamic_offset = 0, dynamic_size = 0;
 };

@@ -441,6 +441,52 @@ const char* known_path(uint64_t dev, uint64_t ino) {
   return nullptr;
 }
 
+namespace {
+void find_dyld_all_image_info(uint64_t mh) {
+  g_cache.dyld_all_image_info_addr = 0;
+  g_cache.dyld_all_image_info_size = 0;
+  if (!mh || !vm::range_in_guest(mh, 32)) return;
+  const auto* base = reinterpret_cast<const uint8_t*>(mh);
+  if (rd<uint32_t>(base) != 0xfeedfacfu) return;  // MH_MAGIC_64
+  uint32_t ncmds = rd<uint32_t>(base + 16), sizeofcmds = rd<uint32_t>(base + 20);
+  if (sizeofcmds > (1u << 20) || !vm::range_in_guest(mh, 32ull + sizeofcmds)) return;
+  uint64_t text_vmaddr = 0;
+  bool has_text = false;
+  uint64_t sect_addr = 0, sect_size = 0;
+  uint32_t off = 32;
+  for (uint32_t i = 0; i < ncmds && off + 8 <= 32 + sizeofcmds; ++i) {
+    uint32_t cmd = rd<uint32_t>(base + off), cmdsize = rd<uint32_t>(base + off + 4);
+    if (cmdsize < 8 || off + cmdsize > 32 + sizeofcmds) break;
+    if (cmd == 0x19 /*LC_SEGMENT_64*/ && cmdsize >= 72) {
+      const char* segname = reinterpret_cast<const char*>(base + off + 8);
+      if (!has_text && strncmp(segname, "__TEXT", 16) == 0) {
+        text_vmaddr = rd<uint64_t>(base + off + 24);
+        has_text = true;
+      }
+      uint32_t nsects = rd<uint32_t>(base + off + 64);
+      if (!sect_addr && 72ull + nsects * 80ull <= cmdsize) {
+        for (uint32_t s = 0; s < nsects; ++s) {
+          const uint8_t* sect = base + off + 72 + s * 80;
+          if (strncmp(reinterpret_cast<const char*>(sect), "__all_image_info", 16) == 0) {
+            sect_addr = rd<uint64_t>(sect + 32);
+            sect_size = rd<uint64_t>(sect + 40);
+            break;
+          }
+        }
+      }
+    }
+    off += cmdsize;
+  }
+  if (sect_addr && sect_size) {
+    uint64_t addr = has_text ? (sect_addr + (mh - text_vmaddr)) : sect_addr;
+    if (vm::range_in_guest(addr, sect_size)) {
+      g_cache.dyld_all_image_info_addr = addr;
+      g_cache.dyld_all_image_info_size = sect_size;
+    }
+  }
+}
+}  // namespace
+
 void map_shared_cache(const char* guest_dir) {
   g_nknown = 0;
   g_cache = SharedCache{};
@@ -503,9 +549,11 @@ void map_shared_cache(const char* guest_dir) {
       g_cache_ready = true;
     }
   }
-  ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx (ro %d ranges, wr %d maps/%d files)",
+  find_dyld_all_image_info(g_cache.dyld_mh);
+  ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx all_image_info %#llx+%#llx (ro %d ranges, wr %d maps/%d files)",
        (unsigned long long)g_cache.base, (unsigned long long)g_cache.size,
        (unsigned long long)g_cache.dyld_mh, (unsigned long long)g_cache.dyld_entry,
+       (unsigned long long)g_cache.dyld_all_image_info_addr, (unsigned long long)g_cache.dyld_all_image_info_size,
        g_nro_ranges, g_nwr_maps, g_nwr_files);
 }
 
