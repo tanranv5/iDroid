@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Darwin Internet sockets and Network.framework's network path queries.
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -106,6 +108,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     return host(sendmsg(fd, &msg, flags | MSG_NOSIGNAL));
   }
   ssize_t r = recvmsg(fd, &msg, flags);
+  if (r < 0 && errno == EFAULT) {
+    bool prepared = false;
+    for (size_t i = 0; i < msg.msg_iovlen; ++i)
+      prepared |= memobj::prepare_write(reinterpret_cast<uint64_t>(msg.msg_iov[i].iov_base), msg.msg_iov[i].iov_len);
+    if (prepared) r = recvmsg(fd, &msg, flags);
+  }
   if (r < 0) return Sys::fail(d::err(errno));
   if (h.name) {
     peer.len = msg.msg_namelen;
@@ -155,12 +163,28 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     return Sys::ok();
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
+  const bool bound_if = (level == IPPROTO_IP && opt == 25) || (level == IPPROTO_IPV6 && opt == 125);
+  if (bound_if) {
+    if (!get) {
+      if (a[4] < sizeof(uint32_t) || !vm::range_in_guest(a[3], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+      uint32_t idx = *gp<uint32_t>(a[3]);
+      return (idx == 0 || idx == kInterfaceIndex) ? Sys::ok() : Sys::fail(d::err(EADDRNOTAVAIL));
+    }
+    auto* len = gp<socklen_t>(a[4]);
+    if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(uint32_t)))
+      return Sys::fail(d::EFAULT_);
+    if (*len < sizeof(uint32_t)) return Sys::fail(d::EINVAL_);
+    *len = sizeof(uint32_t);
+    *gp<uint32_t>(a[3]) = kInterfaceIndex;
+    return Sys::ok();
+  }
   if (level == 0xffff) {
     level = SOL_SOCKET;
     switch (opt) {
       case 4: opt = SO_REUSEADDR; break;
       case 8: opt = SO_KEEPALIVE; break;
       case 0x20: opt = SO_BROADCAST; break;
+      case 0x80: opt = SO_LINGER; break;
       case 0x200: opt = SO_REUSEPORT; break;
       case 0x1001: opt = SO_SNDBUF; break;
       case 0x1002: opt = SO_RCVBUF; break;
@@ -168,17 +192,43 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 0x1006: opt = SO_RCVTIMEO; break;
       case 0x1007: opt = SO_ERROR; break;
       case 0x1008: opt = SO_TYPE; break;
-      case 0x1022: if (!get) return Sys::ok(); [[fallthrough]];  // send uses MSG_NOSIGNAL
+      case 0x1022: {  // SO_NOSIGPIPE: send uses MSG_NOSIGNAL
+        if (!get) return Sys::ok();
+        auto* len = gp<socklen_t>(a[4]);
+        if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(int)))
+          return Sys::fail(d::EFAULT_);
+        if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
+        *len = sizeof(int);
+        *gp<int>(a[3]) = 1;
+        return Sys::ok();
+      }
       default: return Sys::fail(d::ENOPROTOOPT_);
     }
   } else if (level == IPPROTO_IP && opt == 3) {
     opt = IP_TOS;
-  } else if (level == IPPROTO_TCP && opt == 1) {
-    opt = TCP_NODELAY;
+  } else if (level == IPPROTO_TCP) {
+    switch (opt) {
+      case 1: opt = TCP_NODELAY; break;
+      case 0x10: opt = TCP_KEEPIDLE; break;
+      case 0x101: opt = TCP_KEEPINTVL; break;
+      case 0x102: opt = TCP_KEEPCNT; break;
+#ifdef TCP_NOTSENT_LOWAT
+      case 0x201: opt = TCP_NOTSENT_LOWAT; break;
+#endif
+      default: return Sys::fail(d::ENOPROTOOPT_);
+    }
   } else if (level == IPPROTO_IPV6 && opt == 27) {
     opt = IPV6_V6ONLY;
   } else if (!out_if) {
     return Sys::fail(d::ENOPROTOOPT_);
+  }
+  if (!get && level == SOL_SOCKET && (opt == SO_SNDTIMEO || opt == SO_RCVTIMEO)) {
+    struct DarwinTimeval { int64_t tv_sec; int32_t tv_usec; int32_t pad; };
+    if (a[4] < 12 || !vm::range_in_guest(a[3], sizeof(DarwinTimeval))) return Sys::fail(d::EFAULT_);
+    DarwinTimeval dtv{};
+    memcpy(&dtv, gp<void>(a[3]), sizeof dtv);
+    timeval ltv{static_cast<time_t>(dtv.tv_sec), static_cast<suseconds_t>(dtv.tv_usec)};
+    return host(setsockopt(fd, level, opt, &ltv, sizeof ltv));
   }
   if (!get) return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
   auto* len = gp<socklen_t>(a[4]);
@@ -322,14 +372,15 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if (!vm::range_in_guest(a[1], sizeof(Endpoints))) { *out = Sys::fail(d::EFAULT_); return true; }
       Endpoints ep;
       memcpy(&ep, gp<void>(a[1]), sizeof ep);
-      if (ep.srcif || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
+      // Network.framework retries QUIC path migration indefinitely without NECP flow
+      // registrations. Let TCP win for all apps on UDP/443 until QUIC migration is supported.
+      if (!e && ((dst.storage.ss_family == AF_INET &&
+                  reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443)) ||
+                 (dst.storage.ss_family == AF_INET6 &&
+                  reinterpret_cast<sockaddr_in6*>(dst.ptr())->sin6_port == htons(443)))) {
         int type;
         socklen_t length = sizeof type;
         if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)

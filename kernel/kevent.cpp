@@ -7,6 +7,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -289,8 +290,16 @@ void port_ready(uint64_t cookie) {
   activate(i);
 }
 
-uint32_t epoll_events(int filter) {
-  return filter == EVFILT_READ ? EPOLLIN | EPOLLRDHUP : EPOLLOUT;
+uint32_t epoll_events(const Knote& k) {
+  if (k.kev.filter == EVFILT_READ) return EPOLLIN | EPOLLRDHUP;
+  if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
+  if (k.kev.filter == EVFILT_SOCK) {
+    uint32_t ev = 0;
+    if (k.kev.fflags & 0x800) ev |= EPOLLOUT;     // NOTE_CONNECTED
+    if (k.kev.fflags & 0x7000) ev |= EPOLLRDHUP;  // NOTE_DISCONNECTED | NOTE_CONNRESET | NOTE_READCLOSED
+    return ev;
+  }
+  return EPOLLOUT;
 }
 
 // epoll has one registration per fd. Network.framework watches the same socket
@@ -301,7 +310,7 @@ void update_epoll(int fd) {
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
     if (!k.used || !k.in_epoll || k.kev.ident != uint64_t(fd)) continue;
-    ev.events |= epoll_events(k.kev.filter);
+    ev.events |= epoll_events(k);
   }
   if (!ev.events) {
     epoll_ctl(g_epoll, EPOLL_CTL_DEL, fd, nullptr);
@@ -323,14 +332,21 @@ void* epoll_main(void*) {
       for (int j = 0; j < g_knote_end; ++j) {
         auto& k = g_knotes[j];
         if (!k.used || !k.in_epoll || k.kev.ident != uint64_t(fd)) continue;
-        uint32_t ready = epoll_events(k.kev.filter);
+        uint32_t ready = epoll_events(k);
         if (!(events & (ready | EPOLLERR | EPOLLHUP))) continue;
-        k.in_epoll = false;
         if (k.kev.filter == EVFILT_SOCK) {
-          k.fired = (events & (EPOLLERR | EPOLLHUP)) ? 0x1000 : 0x800;  // disconnected / connected
-          if (!(k.kev.fflags & k.fired)) continue;
-        } else if (events & (EPOLLHUP | EPOLLRDHUP)) {
-          k.kev.flags |= EV_EOF;
+          uint32_t fired = 0;
+          if (events & (EPOLLERR | EPOLLHUP)) fired |= 0x1000 | 0x2000;
+          if (events & EPOLLRDHUP) fired |= 0x1000 | 0x4000;
+          if (!fired && (events & EPOLLOUT)) fired |= 0x800;
+          fired &= k.kev.fflags;
+          if (!fired) continue;
+          k.in_epoll = false;
+          k.fired = fired;
+        } else {
+          k.in_epoll = false;
+          if (k.kev.filter == EVFILT_READ && (events & (EPOLLHUP | EPOLLRDHUP))) k.kev.flags |= EV_EOF;
+          else if (k.kev.filter == EVFILT_WRITE && (events & EPOLLHUP)) k.kev.flags |= EV_EOF;
         }
         activate(j);
       }
@@ -661,8 +677,13 @@ int apply(int kq, const Kev& c) {
         if (fcntl(static_cast<int>(c.ident), F_GETFD) < 0) { detach_knote(i); return d::EBADF_; }
         epoll_arm(i);
         break;
-      case EVFILT_SOCK:  // armed by socket_connecting, after connect starts
+      case EVFILT_SOCK: {  // armed on connected sockets immediately, or by socket_connecting
+        sockaddr_storage peer{};
+        socklen_t plen = sizeof peer;
+        if ((c.fflags & 0x7000) && getpeername(static_cast<int>(c.ident), reinterpret_cast<sockaddr*>(&peer), &plen) == 0)
+          epoll_arm(i);
         break;
+      }
       case EVFILT_USER:
         if (c.fflags & NOTE_TRIGGER) activate(i);
         break;
@@ -764,7 +785,18 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
     case EVFILT_WRITE: {
       int fd = static_cast<int>(k.kev.ident);
       int avail = 0;
-      if (k.kev.filter == EVFILT_READ) ioctl(fd, FIONREAD, &avail);
+      if (k.kev.filter == EVFILT_READ) {
+        ioctl(fd, FIONREAD, &avail);
+      } else {
+        int sndbuf = 0, outq = 0;
+        socklen_t sl = sizeof sndbuf;
+        if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &sl) == 0 && sndbuf > 0) {
+          ioctl(fd, TIOCOUTQ, &outq);
+          avail = sndbuf > outq ? sndbuf - outq : 4096;
+        } else {
+          avail = 65536;
+        }
+      }
       out->data = avail;
       k.active = false;  // re-armed below; level-triggered through EPOLLONESHOT
       break;
