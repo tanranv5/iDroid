@@ -95,15 +95,6 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := writePlist(filepath.Join(managed, ".GlobalPreferences.plist"), map[string]any{"CAEnableDeepFramebuffer": false}); err != nil {
 		return err
 	}
-	// No dictation: assistantd is disabled, so AFDictationConnection retries endlessly and
-	// Spotlight spins a CPU core. Managed preference keeps user keyboard prefs intact.
-	if err := os.MkdirAll(managed, 0o755); err != nil {
-		return err
-	}
-	if err := writePlist(filepath.Join(managed, "com.apple.keyboard.preferences.plist"), map[string]any{
-		"DictationLanguagesEnabled": map[string]any{"en_US": false}}); err != nil {
-		return err
-	}
 	if err := stageSystemApps(root); err != nil {
 		return err
 	}

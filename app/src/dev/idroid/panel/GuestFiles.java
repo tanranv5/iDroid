@@ -33,25 +33,6 @@ final class GuestFiles {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
         shallowFramebuffer(root);
-        disableDictation(root);
-    }
-
-    /** Prevents Spotlight from spinning a CPU core polling disabled assistantd for dictation. */
-    private static void disableDictation(File root) {
-        File plist = new File(root, "private/var/Managed Preferences/mobile/com.apple.keyboard.preferences.plist");
-        if (plist.exists()) return;
-        plist.getParentFile().mkdirs();
-        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-                + "<plist version=\"1.0\">\n<dict>\n"
-                + "\t<key>DictationLanguagesEnabled</key>\n\t<dict>\n"
-                + "\t\t<key>en_US</key>\n\t\t<false/>\n"
-                + "\t</dict>\n</dict>\n</plist>\n";
-        try (OutputStream out = new FileOutputStream(plist)) {
-            out.write(xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            Log.w(TAG, "cannot write keyboard managed preferences", e);
-        }
     }
 
     /**

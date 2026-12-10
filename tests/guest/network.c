@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Loopback needs no external network. Pass a port to also fetch a local HTTP test page.
 #include <arpa/inet.h>
 #include <errno.h>
