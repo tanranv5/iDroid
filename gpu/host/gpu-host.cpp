@@ -1158,7 +1158,12 @@ class Host {
     switch (rq.selector) {
       case kRgfxAccelMethodFeatures:
         if (n_in != 0 || n_out != 3) return kIOReturnBadArgument;
-        out[0] = word;
+        // Every in-place surface here is device-cached (surface_block refuses uncached asks,
+        // and rt's per-shape caches copy rows at 16-byte alignment rather than laying linear
+        // textures over the surface's pages). Tell the bundle so surfaces whose rows are not
+        // multiples of min_linear_alignment_bgra8 (e.g. 256 B on Turnip) stay in place instead
+        // of falling back to unshared private copies.
+        out[0] = word | (surfaces_in_place_ ? static_cast<uint64_t>(RGFX_FEATURE_SURFACE_CACHE_EVERY) : 0);
         out[1] = kRgfxKextFeatureZeroedBlocks | kRgfxKextFeatureContextSpan | batch_features_ |
                  (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0);
         out[2] = kRgfxSelectorMap;

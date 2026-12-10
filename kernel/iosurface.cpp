@@ -117,7 +117,11 @@ bool local(uint32_t id, Local* out) {
   return false;
 }
 
-uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
+bool align_checked(uint64_t v, uint64_t a, uint64_t* out) {
+  if (!a || v > UINT64_MAX - (a - 1)) return false;
+  *out = (v + a - 1) / a * a;
+  return true;
+}
 
 // Fills in what the creator left out, the way IOSurface derives it.
 bool layout(Props& p) {
@@ -140,10 +144,17 @@ bool layout(Props& p) {
       if (!pl.element_width) pl.element_width = 1;
       if (!pl.element_height) pl.element_height = 1;
       if (!pl.bytes_per_element) pl.bytes_per_element = 1;
-      if (!pl.bytes_per_row) pl.bytes_per_row = align(pl.width * pl.bytes_per_element, 64);
-      if (!pl.size) pl.size = pl.bytes_per_row * pl.height;
-      if (!pl.offset && i) pl.offset = align(at, 64);
-      if (pl.offset + pl.size > at) at = pl.offset + pl.size;
+      if (!pl.bytes_per_row) {
+        uint64_t raw = 0;
+        if (__builtin_mul_overflow(pl.width, static_cast<uint64_t>(pl.bytes_per_element), &raw) ||
+            !align_checked(raw, 64, &pl.bytes_per_row))
+          return false;
+      }
+      if (!pl.size && __builtin_mul_overflow(pl.bytes_per_row, pl.height, &pl.size)) return false;
+      if (!pl.offset && i && !align_checked(at, 64, &pl.offset)) return false;
+      uint64_t end = 0;
+      if (__builtin_add_overflow(pl.offset, pl.size, &end)) return false;
+      if (end > at) at = end;
     }
     if (!p.alloc_size) p.alloc_size = at;
     if (!p.bytes_per_row) p.bytes_per_row = p.planes[0].bytes_per_row;
@@ -157,10 +168,16 @@ bool layout(Props& p) {
         default: p.bytes_per_element = 4;
       }
     }
-    if (!p.bytes_per_row) p.bytes_per_row = align(p.width * p.bytes_per_element, 64);
-    if (!p.alloc_size) p.alloc_size = p.bytes_per_row * p.height;
+    if (!p.bytes_per_row) {
+      uint64_t raw = 0;
+      if (__builtin_mul_overflow(p.width, static_cast<uint64_t>(p.bytes_per_element), &raw) ||
+          !align_checked(raw, 64, &p.bytes_per_row))
+        return false;
+    }
+    if (!p.alloc_size && __builtin_mul_overflow(p.bytes_per_row, p.height, &p.alloc_size)) return false;
   }
   if (!p.alloc_size) p.alloc_size = vm::kPage;
+  if (p.alloc_size > (1ull << 31)) return false;
   p.alloc_size = vm::round_up(p.alloc_size);
   return p.alloc_size <= (1ull << 31);
 }
@@ -343,11 +360,19 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       if (props->pixel_format == 0x26773372 || props->pixel_format == 0x26623338)  // '&w3r', '&b38'
         return kIOReturnUnsupported;
       Props p = *props;
-      // WebKit's opaque w30r tiles stay blank on the Metal bridge. QuartzCore
-      // copies these wide-color tiles as half-floats, so BGRA8 is too small.
-      if (p.pixel_format == 0x77333072 && gpu::present() && strstr(g_exe_path, "/com.apple.WebKit.GPU")) {
+      // WebKit's w30r (opaque) and b3a8 (two-plane RGB10A8_2P_XR10) tiles either
+      // stay blank or hit TwoPlaneBlend refusals in metal2vulkan, aborting
+      // WebKit.GPU. Rewrite both to single-plane RGhA (RGBA16Float) so wide-color
+      // and alpha blending work natively.
+      if ((p.pixel_format == 0x77333072 || p.pixel_format == 0x62336138) &&
+          gpu::present() && strstr(g_exe_path, "/com.apple.WebKit.GPU")) {
+        if (!p.width && p.plane_count) p.width = p.planes[0].width;
+        if (!p.height && p.plane_count) p.height = p.planes[0].height;
         p.pixel_format = 0x52476841;
+        p.plane_count = 0;
         p.bytes_per_element = 8;
+        p.element_width = 1;
+        p.element_height = 1;
         p.bytes_per_row = 0;
         p.alloc_size = 0;
       }
@@ -406,8 +431,13 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         if (!s) return kIOReturnNotFound;
         s->refs++;  // held until the last send right goes away
       }
+      uint32_t port = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
+      if (!port) {
+        drop_global(static_cast<uint32_t>(in[0]));
+        return kIOReturnNoMemory;
+      }
       if (out.empty()) out.resize(1);
-      out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
+      out[0] = port;
       return 0;
     }
     // Properties and bookkeeping the kernel only stores: values, attachments, purgeable
