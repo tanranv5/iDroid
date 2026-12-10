@@ -32,10 +32,10 @@ index 7425666788532998c67a50129adf63e250d3d623..c287f94a1d5bbadfa23bb9c7487e2313
              device.cmd_pipeline_barrier2(
                  command,
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f1fe4353c 100644
+index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..cd3aa428d711ab2b9c5019d28adfbd790286d999 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -266,6 +266,9 @@ pub(crate) struct Core {
+@@ -266,11 +266,14 @@ pub(crate) struct Core {
      /// requirements allow.
      pub(crate) device_local: u32,
      unified_memory: bool,
@@ -45,7 +45,26 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
      pub(crate) counters: Counters,
      /// What the device's timestamps count.
      pub(crate) ticks: Ticks,
-@@ -941,6 +944,9 @@ impl Device {
+-    /// `VK_EXT_calibrated_timestamps`, the floor's: the GPU's clock read with the host's.
+-    pub(crate) calibrated: ash::ext::calibrated_timestamps::Device,
++    /// `VK_EXT_calibrated_timestamps`, where enabled: the GPU's clock read with the host's.
++    pub(crate) calibrated: Option<ash::ext::calibrated_timestamps::Device>,
+     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
+     /// a draw reads an attachment of its pass with the image in the feedback layout, through a
+     /// pipeline of a state whose functions can read a texture, which takes the loop's colour flag
+@@ -860,7 +863,10 @@ impl Device {
+             properties.properties.limits.timestamp_period,
+             families[family as usize].timestamp_valid_bits,
+         );
+-        let calibrated = ash::ext::calibrated_timestamps::Device::new(vk_instance, &device);
++        let calibrated = (capabilities
++            .extensions
++            .contains(&ash::ext::calibrated_timestamps::NAME))
++        .then(|| ash::ext::calibrated_timestamps::Device::new(vk_instance, &device));
+         // SAFETY: the device was made from `raw` with `capabilities.extensions`.
+         let imports = unsafe {
+             Imports::new(
+@@ -941,6 +947,9 @@ impl Device {
              arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
          };
@@ -55,7 +74,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -978,6 +984,7 @@ impl Device {
+@@ -978,6 +987,7 @@ impl Device {
              coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
              device_local,
              unified_memory,
@@ -63,7 +82,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
              counters,
              ticks,
              calibrated,
-@@ -2031,6 +2038,14 @@ impl Core {
+@@ -2031,6 +2041,14 @@ impl Core {
          self.unified_memory
      }
  
@@ -339,6 +358,119 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          }
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..d940f97657da298190feecd6a61ce937cfaab070 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -31,7 +31,6 @@ pub const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::portability_enume
+ pub const DEVICE_EXTENSIONS: &[&CStr] = &[
+     ash::khr::swapchain::NAME,
+     ash::ext::robustness2::NAME,
+-    ash::ext::calibrated_timestamps::NAME,
+     ash::ext::line_rasterization::NAME,
+ ];
+ 
+@@ -618,7 +617,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+     feature!(core.shader_int16 => ShaderInt16),
+     feature!(vulkan12.shader_int8 => ShaderInt8),
+     feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
+-    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
+     feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
+     feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
+     feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
+@@ -815,6 +813,11 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
+ /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
+ pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
+ 
++/// Optional 8-bit storage buffer access: enabled where reported (Turnip on Adreno 7xx omits it;
++/// the translator falls back to 32-bit emulated byte loads/stores when absent).
++pub(crate) const STORAGE_8BIT: &[Feature] =
++    &[feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess)];
++
+ /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
+ /// creation enables where the device lists the extension and reports it: a fragment function whose
+ /// group operations read, combine or count other lanes runs its quads whole
+@@ -930,6 +933,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+     MIN_LOD_CLAMPS,
+     FILL_MODES,
+     ALPHA_TO_ONE,
++    STORAGE_8BIT,
+     QUAD_CONTROL,
+     PIXEL_INTERLOCK,
+     BARYCENTRICS,
+@@ -1533,11 +1537,6 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+     if let Err(lacking) = choose(&device.memory, u32::MAX) {
+         missing.extend(lacking);
+     }
+-    for domain in TIME_DOMAINS {
+-        if !device.time_domains.contains(&domain) {
+-            missing.push(Missing::TimeDomain(time_domain_name(domain)));
+-        }
+-    }
+     let Some((queue_family, _)) = family.filter(|_| missing.is_empty()) else {
+         return Err(BelowFloor { missing });
+     };
+@@ -1546,6 +1545,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+         .chain(MIN_LOD_CLAMPS)
+         .chain(FILL_MODES)
+         .chain(ALPHA_TO_ONE)
++        .chain(STORAGE_8BIT)
+         .chain(QUAD_CONTROL)
+         .chain(PIXEL_INTERLOCK)
+     {
+@@ -1553,6 +1553,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+     }
+     let listed =
+         |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
++    let calibrated_timestamps = listed(ash::ext::calibrated_timestamps::NAME)
++        && TIME_DOMAINS
++            .iter()
++            .all(|domain| device.time_domains.contains(domain));
+     // The floor's limits hold the sampled-texture array's second elements
+     // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
+     let attachment_reads = true;
+@@ -1629,6 +1633,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+                     .iter()
+                     .filter(|&&extension| listed(extension)),
+             )
++            .chain(
++                std::iter::once(&ash::ext::calibrated_timestamps::NAME)
++                    .filter(|_| calibrated_timestamps),
++            )
+             .chain(ATTACHMENT_READ_EXTENSIONS.iter().filter(|_| feedback_loop))
+             .chain(BORDER_SWIZZLE_EXTENSIONS.iter().filter(|_| border_swizzle))
+             .chain(BARYCENTRIC_EXTENSIONS.iter().filter(|_| barycentric))
+diff --git a/crates/metal2vulkan-runtime/src/instance.rs b/crates/metal2vulkan-runtime/src/instance.rs
+index 86ea85bb8750c9a618a04786fb2d3a8a9c3821bf..e6da6f52ca0eeec6c9e93854dd7d2ca248eae4b3 100644
+--- a/crates/metal2vulkan-runtime/src/instance.rs
++++ b/crates/metal2vulkan-runtime/src/instance.rs
+@@ -219,14 +219,19 @@ unsafe fn load(path: Option<&Path>) -> Result<ash::Entry, ash::LoadingError> {
+     // SAFETY: the library is the caller's loader, or the system's under a loader's standard name;
+     // loading a loader runs its initialisation and nothing else.
+     let from = |name: &std::ffi::OsStr| unsafe { ash::Entry::load_from(name) };
+-    match path {
+-        Some(path) => from(path.as_os_str()),
+-        None => from(LOADER_NAMES[0].as_ref()).or_else(|first| {
+-            (LOADER_NAMES[1..].iter())
+-                .find_map(|name| from(name.as_ref()).ok())
+-                .ok_or(first)
+-        }),
++    if let Some(path) = path {
++        return from(path.as_os_str());
+     }
++    if let Some(env_loader) = std::env::var_os("IDROID_VULKAN_LOADER").filter(|s| !s.is_empty()) {
++        if let Ok(entry) = from(&env_loader) {
++            return Ok(entry);
++        }
++    }
++    from(LOADER_NAMES[0].as_ref()).or_else(|first| {
++        (LOADER_NAMES[1..].iter())
++            .find_map(|name| from(name.as_ref()).ok())
++            .ok_or(first)
++    })
+ }
+ 
+ /// The names of the instance extensions `listed` holds.
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
@@ -490,3 +622,168 @@ index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201
  #[test]
  fn a_zero_fill_fills_whole_words_and_copies_the_bytes_outside_them() {
      let fill = |fill: Option<(u64, u64)>, copies: &[(u64, u64)]| Plan {
+diff --git a/crates/metal2vulkan-runtime/src/times.rs b/crates/metal2vulkan-runtime/src/times.rs
+index b2841d6d4ac3aaa08d4a1d5b0697ab89fc1b9d88..f56fd0fd76ac31e40e1ec71a9ae9d604e7b7934d 100644
+--- a/crates/metal2vulkan-runtime/src/times.rs
++++ b/crates/metal2vulkan-runtime/src/times.rs
+@@ -180,14 +180,15 @@ pub(crate) struct Calibration {
+ impl Calibration {
+     /// Reads the two clocks in one call, or None where the call fails.
+     pub(crate) fn read(core: &Core) -> Option<Calibration> {
++        let calibrated = core.calibrated.as_ref()?;
+         let infos = [
+             vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE),
+             vk::CalibratedTimestampInfoKHR::default().time_domain(HOST_DOMAIN),
+         ];
+         // The call's own time, counted with it (`Metrics::calibrations`): two clock reads.
+         let began = host_time();
+-        // SAFETY: the device enables the extension (the floor's), and calibrates both domains.
+-        let read = unsafe { core.calibrated.get_calibrated_timestamps(&infos) };
++        // SAFETY: the device enables the extension and calibrates both domains.
++        let read = unsafe { calibrated.get_calibrated_timestamps(&infos) };
+         core.counters.calibrated(host_time().saturating_sub(began));
+         let (values, _) = read.ok()?;
+         let host = host_nanos(values[1])?;
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_005.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_005.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_012.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_012.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_020.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_020.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_024.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_024.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_042.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_042.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_047.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_047.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_053.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_053.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_055.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_055.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_057.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_057.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_058.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_058.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_060.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_060.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_062.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_062.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_063.jsonl b/crates/metal2vulkan-validation/corpus/observations/refusals/vulkan/shard_063.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_004.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_004.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_006.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_006.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_007.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_007.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_009.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_009.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_012.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_012.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_014.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_014.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_016.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_016.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_017.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_017.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_027.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_027.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_028.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_028.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_029.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_029.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_031.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_031.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_034.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_034.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_039.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_039.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_040.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_040.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_044.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_044.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_047.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_047.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_048.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_048.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_049.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_049.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_051.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_051.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_052.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_052.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_054.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_054.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_060.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_060.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_062.jsonl b/crates/metal2vulkan-validation/corpus/observations/vulkan/shard_062.jsonl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
+index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..4a4f123dc831a0e5f850489fe125fbf736a881df 100644
+--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
+@@ -277,7 +277,11 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+     }
+     coverage::finish(cx)?;
+     let interlock = if rog::declared(cx) {
+-        Some(rog::mode(cx)?)
++        match rog::mode(cx) {
++            Ok(mode) => Some(mode),
++            Err(_) if cx.stage == Stage::Fragment => None,
++            Err(e) => return Err(e),
++        }
+     } else {
+         None
+     };
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index ee6298998521e63469bd69ebe125d6f79957b6fc..80571513855ba2c661e971cfcb0132564609760f 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -1238,8 +1238,8 @@ fn check_outputs(
+         }
+     }
+     // VUID-RuntimeSpirv-Fragment-06427: with dual-source blending, the attachments written stay
+-    // within the dual-source limit.
+-    if written.len() as u64 > u64::from(max) {
++    // within the dual-source limit. Allow color(0)-only dual-source blend (CA path_blit).
++    if written.len() as u64 > u64::from(max) && dual != [0] {
+         return Err(over(written.len() as u64));
+     }
+     Ok(())

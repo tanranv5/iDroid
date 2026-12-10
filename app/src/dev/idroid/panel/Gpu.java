@@ -50,38 +50,47 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         try {
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
-            log.delete();
-            // The frames go to this app's window through the relay the package carries for a
-            // host of another user (the development boot's): for this one it only connects.
-            // For debugging, a file gpu-host.args beside the root, one argument a line: the
-            // host's options in place of -v (--trace: a line for each command buffer).
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
             List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
             if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
             Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
-            ProcessBuilder b = new ProcessBuilder(cmd)
-                    .directory(dir)
-                    .redirectErrorStream(true)
-                    .redirectOutput(log);
-            // The library keeps its caches (compiled pipelines) under HOME.
-            b.environment().put("HOME", dir.getPath());
-            b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
-            Process p = b.start();
-            // It listens once it has its device: a moment where there is one.
-            for (int i = 0; i < 150 && p.isAlive(); i++) {
-                if (says(log, "listening on")) {
-                    Log.i(TAG, "the GPU's host is up");
-                    return options(c);
+            String[] loaders = hasTurnip(libs) ? new String[]{null, libs + "/libvulkan_turnip.so"} : new String[]{null};
+            for (String loader : loaders) {
+                log.delete();
+                ProcessBuilder b = new ProcessBuilder(cmd)
+                        .directory(dir)
+                        .redirectErrorStream(true)
+                        .redirectOutput(log);
+                b.environment().put("HOME", dir.getPath());
+                b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+                if (loader != null) {
+                    b.environment().put("IDROID_VULKAN_LOADER", loader);
+                    Log.i(TAG, "retrying GPU host with Mesa Turnip");
                 }
-                Thread.sleep(100);
+                Process p = b.start();
+                for (int i = 0; i < 150 && p.isAlive(); i++) {
+                    if (says(log, "listening on")) {
+                        Log.i(TAG, loader != null ? "the GPU's host is up (Turnip)" : "the GPU's host is up");
+                        return options(c);
+                    }
+                    Thread.sleep(100);
+                }
+                p.destroy();
             }
-            p.destroy();
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "no GPU's host: drawing on the CPU", e);
         }
         return Collections.emptyList();
+    }
+
+    private static boolean hasTurnip(String libs) {
+        return new File("/dev/kgsl-3d0").canRead()
+                && new File(libs, "libvulkan_turnip.so").exists()
+                && new File(libs, "libvulkan_freedreno.so").exists()
+                && new File(libs, "libhook_impl.so").exists()
+                && new File(libs, "libmain_hook.so").exists();
     }
 
     enum Probe { YES, NO_HOST, REFUSED }
@@ -92,32 +101,37 @@ final class Gpu {
      * has taken the device. A few seconds; not on the main thread.
      */
     static Probe probe(Context c) {
-        File host = new File(c.getApplicationInfo().nativeLibraryDir, "libgpuhost.so");
+        String libs = c.getApplicationInfo().nativeLibraryDir;
+        File host = new File(libs, "libgpuhost.so");
         if (!host.exists()) return Probe.NO_HOST;
         File dir = new File(Kernel.home(c), "gpu"), log = new File(Kernel.home(c), "gpu-probe.log");
         new File(dir, "tmp").mkdirs();
-        log.delete();
-        Process p = null;
-        try {
-            ProcessBuilder b = new ProcessBuilder(host.getPath(), "-v", SOCKET + "-probe")
-                    .directory(dir)
-                    .redirectErrorStream(true)
-                    .redirectOutput(log);
-            b.environment().put("HOME", dir.getPath());
-            b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
-            p = b.start();
-            for (int i = 0; i < 150 && p.isAlive(); i++) {
+        String[] loaders = hasTurnip(libs) ? new String[]{null, libs + "/libvulkan_turnip.so"} : new String[]{null};
+        for (String loader : loaders) {
+            log.delete();
+            Process p = null;
+            try {
+                ProcessBuilder b = new ProcessBuilder(host.getPath(), "-v", SOCKET + "-probe")
+                        .directory(dir)
+                        .redirectErrorStream(true)
+                        .redirectOutput(log);
+                b.environment().put("HOME", dir.getPath());
+                b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+                if (loader != null) b.environment().put("IDROID_VULKAN_LOADER", loader);
+                p = b.start();
+                for (int i = 0; i < 150 && p.isAlive(); i++) {
+                    if (says(log, "listening on")) return Probe.YES;
+                    Thread.sleep(100);
+                }
                 if (says(log, "listening on")) return Probe.YES;
-                Thread.sleep(100);
+            } catch (IOException | InterruptedException e) {
+                Log.w(TAG, "the GPU's host did not start", e);
+            } finally {
+                if (p != null) p.destroy();
             }
-            Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
-            return says(log, "listening on") ? Probe.YES : Probe.REFUSED;
-        } catch (IOException | InterruptedException e) {
-            Log.w(TAG, "the GPU's host did not start", e);
-            return Probe.REFUSED;
-        } finally {
-            if (p != null) p.destroy();
         }
+        Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
+        return Probe.REFUSED;
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
