@@ -1,6 +1,7 @@
 # Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
 # the IPA installer) on a Mac, as scripts/build-*.sh do by hand, and keeps it as the run's
-# artifact. A tag v* also puts it on that tag's release.
+# artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
+# once (not a pre-release), which the app's check for new versions offers (UpdateCheck.java).
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -31,6 +32,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
 
       - name: Toolchains
         run: |
@@ -121,6 +124,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" out/*.apk --clobber
           else
-            gh release create "$TAG" out/*.apk --title "iDroid ${TAG#v}" --prerelease --generate-notes \
+            gh release create "$TAG" out/*.apk --title "iDroid ${TAG#v}" --latest --generate-notes \
               --verify-tag
           fi

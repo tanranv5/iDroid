@@ -374,15 +374,6 @@ bool find_local_covering(uint64_t addr, uint64_t len, LocalMap* out) {
   return false;
 }
 
-// Replacing a shared destination would discard writes to its backing. Require one
-// private mapping to cover the whole range, including between its endpoints.
-bool private_destination(uint64_t addr, uint64_t size) {
-  LocalMap local;
-  if (find_local_covering(addr, size, &local)) return !local.shared;
-  MapInfo info;
-  return map_info(addr, &info) && !info.shared && size <= info.hi - addr;
-}
-
 // Atomically registers a transient write-guard for [addr, addr + len) so any concurrent
 // write while snapshotting flips the guard off (via on_write_fault). Returns true if the
 // guard was installed and the range is now read-only.
@@ -569,13 +560,31 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
   if (!size) return 0;
   if (!vm::range_in_guest(src, size) || !vm::range_in_guest(dst, size)) return 1;
 
-  // Small, unaligned, overlapping, and shared or split destinations keep their mappings.
+  // Small, unaligned, or overlapping copies go straight to memmove.
   if (size < kCowMinSize || (src & (vm::kPage - 1)) || (dst & (vm::kPage - 1)) ||
-      (size & (vm::kPage - 1)) || (src < dst + size && dst < src + size) ||
-      !private_destination(dst, size)) {
+      (size & (vm::kPage - 1)) || (src < dst + size && dst < src + size)) {
     prepare_write(dst, size);
     memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
     return 0;
+  }
+
+  // A destination in a shared mapping (a file's MAP_SHARED view, shared anonymous memory)
+  // takes the bytes themselves: the fast paths below remap it as a private CoW snapshot, which
+  // leaves the file, and the mapping's other holders, without them. XNU's copy lands in the
+  // file. iconservicesagent fills its store files so (a shared anonymous buffer vm_copy'd into
+  // the new file's MAP_SHARED view, which it then maps over the buffer); with a snapshot the
+  // file stayed zeroes and the store read garbage offsets out of it (issue #6).
+  {
+    MapInfo dmi;
+    bool shared = map_info(dst, &dmi) && dmi.shared;
+    if (!shared && map_info(dst + size - 1, &dmi) && dmi.lo > dst) shared = dmi.shared;
+    if (shared) {
+      prepare_write(dst, size);
+      memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
+      ILOG(kVm, "vm_copy %#llx+%#llx -> %#llx: copied into a shared mapping", (unsigned long long)src,
+           (unsigned long long)size, (unsigned long long)dst);
+      return 0;
+    }
   }
 
   ensure_table();

@@ -77,15 +77,23 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	// (what a configuration profile would leave), not in com.apple.springboard.plist, which
 	// SpringBoard rewrites.
 	managed := filepath.Join(v, "Managed Preferences/mobile")
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		return err
+	}
 	if lockscreen {
 		os.Remove(filepath.Join(managed, "com.apple.springboard.plist"))
-	} else {
-		if err := os.MkdirAll(managed, 0o755); err != nil {
-			return err
-		}
-		if err := writePlist(filepath.Join(managed, "com.apple.springboard.plist"), map[string]any{"SBDontLockEver": true}); err != nil {
-			return err
-		}
+	} else if err := writePlist(filepath.Join(managed, "com.apple.springboard.plist"), map[string]any{"SBDontLockEver": true}); err != nil {
+		return err
+	}
+	// An 8-bit framebuffer (BGRA). The firmware's display has extended colour
+	// (HasExtendedColorDisplay), so without this Core Animation composites into a deep one,
+	// RGB10A8_2P_XR10 with its alpha in a plane of its own ('b3a8'; CADeviceUseCIF10): its
+	// pipelines read that plane in place (luma_boost_lph, fixed_frag_lph_c), which a GPU
+	// without VK_EXT_attachment_feedback_loop_layout cannot, and the display shows its 10-bit
+	// words as 8-bit ones. Also written by the app at every boot (GuestFiles.java), for a
+	// Data volume made before.
+	if err := writePlist(filepath.Join(managed, ".GlobalPreferences.plist"), map[string]any{"CAEnableDeepFramebuffer": false}); err != nil {
+		return err
 	}
 	// No dictation: assistantd is disabled, so AFDictationConnection retries endlessly and
 	// Spotlight spins a CPU core. Managed preference keeps user keyboard prefs intact.

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.idroid.panel"
-    android:versionCode="1"
-    android:versionName="0.1">
+    package="dev.idroid.panel">
+    <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <!-- The panel link is a TCP socket on the loopback interface. -->
@@ -31,12 +30,29 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- A long press on the app's icon: the settings. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- The settings, in a task of their own: opening them from the launcher's shortcut
+             (which clears the task it starts in) leaves iOS's task as it is. -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="dev.idroid.panel.settings"
+            android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="portrait" />
+        <!-- The logs' archives, to the app they are shared with (LogShare). -->
+        <provider
+            android:name=".LogProvider"
+            android:authorities="dev.idroid.panel.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name=".DownloadService"
             android:exported="false"

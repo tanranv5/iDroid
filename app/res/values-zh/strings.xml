@@ -112,4 +112,41 @@
     <string name="ipa_no_ios">请先在 iDroid 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
+
+    <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_update">检查更新</string>
+    <string name="settings_feedback">反馈问题</string>
+    <string name="settings_feedback_detail">在 GitHub 上提交，自动附上这台设备的信息</string>
+    <string name="settings_logs">分享日志</string>
+    <string name="settings_logs_detail">iOS、GPU 和安装过程的日志，打包成 ZIP 文件</string>
+    <string name="logs_collecting">正在收集日志…</string>
+    <string name="logs_failed">收集日志失败：%1$s</string>
+    <string name="settings_about">关于</string>
+    <string name="settings_licenses">开源许可</string>
+    <string name="feedback_template">**发生了什么**\n\n\n**之前做了什么**\n\n\n**期望的结果**\n\n\n**日志**：在 iDroid 的设置里点“分享日志”，把得到的 ZIP 文件拖到这里作为附件。\n\n**设备信息**（由 iDroid %1$s 填写）\n\n%2$s</string>
+    <string name="about_body">iDroid 在一个 Android App 里运行 iPhone 的系统 iOS，直接跑在这台设备的处理器上。</string>
+    <string name="about_site">网站</string>
+    <string name="about_source">源代码</string>
+    <string name="about_releases">所有版本</string>
+    <string name="about_firmware">iOS 固件是 Apple 的软件，从 Apple 的服务器下载，按 Apple 的许可协议使用；iDroid 本身不含任何固件。iDroid 与 Apple、Google 均无关联。</string>
+    <string name="about_trademark">iDroid 的名称和图标属于本项目：代码的许可证不授予对它们的任何权利（见源代码中的 TRADEMARKS.md）。</string>
+    <string name="licenses_body">iDroid 是自由软件：你可以按 GNU 通用公共许可证第 3 版或（由你选择）任何更新的版本分发和修改它。它不提供任何担保。</string>
+    <string name="licenses_gpl">GNU 通用公共许可证</string>
+    <string name="licenses_notices">各组件的许可声明</string>
+    <string name="licenses_components">第三方组件</string>
+    <string name="licenses_robot">Android 机器人（Google）</string>
+    <string name="licenses_missing">这个版本没有 %1$s。</string>
+
+    <string name="update_title">iDroid %1$s 已发布（当前 %2$s）</string>
+    <string name="update_no_notes">这个版本没有更新说明。</string>
+    <string name="update_download">下载</string>
+    <string name="update_later">稍后</string>
+    <string name="update_skip">跳过此版本</string>
+    <string name="update_page">发布页面</string>
+    <string name="update_checking">正在检查…</string>
+    <string name="update_latest">%1$s 已是最新版本</string>
+    <string name="update_available">有新版本 %1$s</string>
+    <string name="update_failed">检查失败：%1$s</string>
 </resources>

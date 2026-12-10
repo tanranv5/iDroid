@@ -114,4 +114,42 @@
     <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
+
+    <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_version">Version %1$s</string>
+    <string name="settings_update">Check for updates</string>
+    <string name="settings_feedback">Report a problem</string>
+    <string name="settings_feedback_detail">On GitHub, with this device\'s details filled in</string>
+    <string name="settings_logs">Share logs</string>
+    <string name="settings_logs_detail">iOS\'s, the GPU\'s and the setup\'s logs, in a ZIP file</string>
+    <string name="logs_collecting">Collecting the logs…</string>
+    <string name="logs_failed">Could not collect the logs: %1$s</string>
+    <string name="settings_about">About</string>
+    <string name="settings_licenses">Licenses</string>
+    <string name="feedback_template">**What happened**\n\n\n**What you did before it**\n\n\n**What you expected**\n\n\n**Logs**: in iDroid\'s Settings, Share logs; attach the ZIP file here (drag it in).\n\n**Device** (filled in by iDroid %1$s)\n\n%2$s</string>
+    <string name="about_body">iDroid runs the system of an iPhone, iOS, inside an Android app, directly on this device\'s processor.</string>
+    <string name="about_site">Website</string>
+    <string name="about_source">Source code</string>
+    <string name="about_releases">All releases</string>
+    <string name="about_firmware">The iOS firmware is Apple\'s software, downloaded from Apple\'s servers and used under Apple\'s license; iDroid contains none of it. iDroid is not affiliated with Apple or Google.</string>
+    <string name="about_trademark">The name iDroid and its picture are the project\'s: the license of the code grants no rights to them (TRADEMARKS.md in the source).</string>
+    <string name="licenses_body">iDroid is free software: you can pass it on and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty.</string>
+    <string name="licenses_gpl">GNU General Public License</string>
+    <string name="licenses_notices">Notices of the parts</string>
+    <string name="licenses_components">Parts from others</string>
+    <string name="licenses_robot">The Android robot (Google)</string>
+    <string name="licenses_missing">This build has no %1$s.</string>
+
+    <!-- New versions (UpdateCheck). -->
+    <string name="update_title">iDroid %1$s is available (this is %2$s)</string>
+    <string name="update_no_notes">This release has no notes.</string>
+    <string name="update_download">Download</string>
+    <string name="update_later">Later</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_page">Release page</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_latest">Version %1$s is the latest</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_failed">Could not check: %1$s</string>
 </resources>

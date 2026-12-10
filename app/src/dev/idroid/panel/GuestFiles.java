@@ -22,7 +22,8 @@ import java.util.zip.ZipFile;
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
  * from a computer, and the app installer's daemon (guest/installer, scripts/build-installer.sh;
- * scripts/install-installer.sh), with its launchd job.
+ * scripts/install-installer.sh), with its launchd job; and the managed preference for an
+ * 8-bit framebuffer, in a Data volume made without it.
  */
 final class GuestFiles {
     private static final String TAG = "iDroid";
@@ -32,6 +33,7 @@ final class GuestFiles {
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         if (copy(c, "assets/installer/", new File(root, "usr/libexec")) > 0) installerJob(c, root);
+        shallowFramebuffer(root);
         disableDictation(root);
     }
 
@@ -50,6 +52,35 @@ final class GuestFiles {
             out.write(xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
             Log.w(TAG, "cannot write keyboard managed preferences", e);
+        }
+    }
+
+    /**
+     * Core Animation composites into an 8-bit framebuffer: a managed preference of the user,
+     * CAEnableDeepFramebuffer false, which `fwprep data` writes into a Data volume it makes, and
+     * this into one made before. Without it the firmware's display (extended colour) gets a
+     * deep framebuffer, RGB10A8_2P_XR10 with its alpha in a plane of its own, whose pipelines
+     * read that plane in place, which a GPU without VK_EXT_attachment_feedback_loop_layout
+     * cannot (backboardd aborts), and whose 10-bit words the display shows as 8-bit ones.
+     * A file there with the key is left as it is.
+     */
+    private static void shallowFramebuffer(File root) {
+        File f = new File(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist");
+        String key = "CAEnableDeepFramebuffer";
+        try {
+            if (f.exists() && new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key)) return;
+            if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
+            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\">\n<dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict>\n</plist>\n";
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot set the framebuffer's depth", e);
         }
     }
 

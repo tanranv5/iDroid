@@ -21,8 +21,11 @@ projects' work, under those projects' licenses:
 
 ## Sign-off (Developer Certificate of Origin)
 
-Every commit carries a `Signed-off-by:` line with your real name and an address you can
-be reached at. It says that you certify the Developer Certificate of Origin below for
+Every commit carries a `Signed-off-by:` line with a name and an address you can be reached
+at. The name may be your real name or a pseudonym you use consistently, such as your
+GitHub username; the address may be your GitHub noreply address
+(`<id>+<username>@users.noreply.github.com`, shown under Settings → Emails). No anonymous
+sign-offs. The line says that you certify the Developer Certificate of Origin below for
 that commit: that you may contribute it under the project's license. `git commit -s`
 adds the line:
 

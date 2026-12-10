@@ -174,11 +174,11 @@ func TestPruneLaunchdCache(t *testing.T) {
 				"KeepAlive":    true,
 				"MachServices": map[string]any{"com.apple.springboard.services": true},
 			},
-			"/System/Library/LaunchDaemons/com.apple.dasd.plist": map[string]any{
-				"Label":        "com.apple.dasd",
+			"/System/Library/LaunchDaemons/com.apple.coreduetd.plist": map[string]any{
+				"Label":        "com.apple.coreduetd",
 				"RunAtLoad":    true,
 				"LaunchEvents": map[string]any{"com.apple.notifyd.matching": map[string]any{}},
-				"MachServices": map[string]any{"com.apple.duetactivityscheduler": true},
+				"MachServices": map[string]any{"com.apple.coreduetd": true},
 			},
 			"/System/Library/LaunchDaemons/com.apple.mobile.installd.plist": map[string]any{
 				"Label":        "com.apple.mobile.installd",
@@ -233,8 +233,8 @@ func TestPruneLaunchdCache(t *testing.T) {
 		t.Fatalf("core SpringBoard modified: %#v", sb)
 	}
 
-	if _, ok := lds["/System/Library/LaunchDaemons/com.apple.dasd.plist"]; ok {
-		t.Fatalf("dasd was not removed from LaunchDaemons")
+	if _, ok := lds["/System/Library/LaunchDaemons/com.apple.coreduetd.plist"]; ok {
+		t.Fatalf("coreduetd was not removed from LaunchDaemons")
 	}
 
 	inst := lds["/System/Library/LaunchDaemons/com.apple.mobile.installd.plist"].(map[string]any)
