@@ -1716,6 +1716,7 @@ bool fixed_kobj(const Port& p) {
 }
 
 int port_deallocate(uint32_t name) {
+  if (!name || name == kDead) return 0;
   IpcHold h;
   Entry* e = entry(name);
   if (!e) return 15;
@@ -1745,6 +1746,11 @@ int port_deallocate(uint32_t name) {
 int port_get_refs(int task, uint32_t name, uint32_t right, uint32_t* refs) {
   IpcHold h;
   if (task < 0 || task >= kMaxTasks || !g->tasks[task].used) return 4;
+  if (right > 4) return 18;  // KERN_INVALID_VALUE
+  if (!name || name == kDead) {
+    *refs = (name == kDead && right == 4) ? 1 : 0;
+    return 0;
+  }
   Entry* e = entry_in(task, name);
   if (!e) return 15;
   // An existing name can lack the requested right. WebKit checks SEND, then DEAD_NAME.
@@ -1754,15 +1760,17 @@ int port_get_refs(int task, uint32_t name, uint32_t right, uint32_t* refs) {
     case 2: *refs = e->sonce; break;
     case 3: *refs = e->pset; break;
     case 4: *refs = e->dead_urefs; break;
-    default: return 17;
+    default: return 18;
   }
   return 0;
 }
 
 int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
+  if (right > 4) return 18;  // KERN_INVALID_VALUE
+  if (!name || name == kDead) return 0;
   IpcHold h;
   Entry* e = entry(name);
-  if (!e) return name ? 15 : 0;
+  if (!e) return 15;
   switch (right) {
     case 0:  // SEND
       if (e->dead_urefs) {
@@ -1899,6 +1907,10 @@ int port_move_member(uint32_t member, uint32_t after) {
 }
 
 int port_type(uint32_t name, uint32_t* type) {
+  if (name == kDead) {
+    *type = TYPE_DEAD_NAME;
+    return 0;
+  }
   IpcHold h;
   Entry* e = entry(name);
   if (!e) return 15;
