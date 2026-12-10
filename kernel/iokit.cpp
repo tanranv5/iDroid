@@ -791,6 +791,7 @@ std::atomic<bool> g_front_on_host{false};
 // reads the surface no more.
 void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
   if (copied) *copied = false;
+  bool panel_readable = true;
   if (surface_id != g_front.id) {
     iosurface::Props lay;
     void* base = nullptr;
@@ -803,22 +804,23 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
       ILOG(kMissing, "framebuffer: swap %u surface %u is %ux%u with %u bytes per element", swap_id, surface_id, w, h,
            lay.bytes_per_element);
       iosurface::unhold(surface_id);
-      return;
+      panel_readable = false;
+    } else {
+      uint32_t old;
+      {
+        std::lock_guard<std::mutex> hold(g_front.lock);
+        old = g_front.id;
+        g_front.id = surface_id;
+        g_front.picture = {static_cast<const uint8_t*>(base), w, h, lay.bytes_per_row};
+      }
+      if (old) iosurface::unhold(old);
     }
-    uint32_t old;
-    {
-      std::lock_guard<std::mutex> hold(g_front.lock);
-      old = g_front.id;
-      g_front.id = surface_id;
-      g_front.picture = {static_cast<const uint8_t*>(base), w, h, lay.bytes_per_row};
-    }
-    if (old) iosurface::unhold(old);
   }
   hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);
-  if (!on_host) hostlink::changed();
+  if (!on_host && panel_readable) hostlink::changed();
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
@@ -1018,7 +1020,7 @@ struct HidService {
 };
 std::mutex g_hid_lock;
 std::vector<HidService> g_hid;   // the services with a client
-struct { bool down; float x, y; } g_fingers[5];
+struct { bool down, from_edge; float x, y; } g_fingers[5];
 
 // The service of a node (made on first use), or of a usage page. Lock held.
 HidService* hid_service(int node) {
@@ -1168,7 +1170,8 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
   constexpr float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
-  if (phase == 0 && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY)) change |= kFromEdgeTip;
+  if (phase == 0) f.from_edge = f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY;
+  if (f.from_edge) change |= kFromEdgeTip;
   bool any = false;
   for (auto& g : g_fingers) any |= g.down;
 
