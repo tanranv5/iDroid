@@ -946,16 +946,23 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2])));
     }
     case B_guarded_close_np:
-    case B_close: case B_close_nocancel:
-      if (static_cast<int>(a[0]) == kLogFd) return Sys::fail(d::EBADF_);
-      return host(close(static_cast<int>(a[0])));
+    case B_close: case B_close_nocancel: {
+      int fd = static_cast<int>(a[0]);
+      if (fd == kLogFd) return Sys::fail(d::EBADF_);
+      kevent::fd_closed(fd);
+      return host(close(fd));
+    }
     case B_lseek: return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), static_cast<int>(a[2])));
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
     case B_change_fdguard_np: {
       int flags = fcntl(static_cast<int>(a[0]), F_GETFD);
       if (flags < 0) return Sys::fail(d::err(errno));
-      if (a[5]) *gp<int>(a[5]) = flags;
+      if (a[5]) {
+        if (!vm::range_in_guest(a[5], sizeof(int))) return Sys::fail(d::EFAULT_);
+        memobj::prepare_write(a[5], sizeof(int));
+        *gp<int>(a[5]) = flags;
+      }
       return Sys::ok();
     }
     case B_guarded_open_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
@@ -967,9 +974,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_openat_dprotected_np: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]));
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
     case B_dup: return host(dup(static_cast<int>(a[0])));
-    case B_dup2:
-      if (static_cast<int>(a[1]) == kLogFd) return Sys::fail(d::EBADF_);
-      return host(dup2(static_cast<int>(a[0]), static_cast<int>(a[1])));
+    case B_dup2: {
+      int oldfd = static_cast<int>(a[0]), newfd = static_cast<int>(a[1]);
+      if (newfd == kLogFd) return Sys::fail(d::EBADF_);
+      if (oldfd != newfd) kevent::fd_closed(newfd);
+      return host(dup2(oldfd, newfd));
+    }
     case B_fstat64: {
       int fd = static_cast<int>(a[0]);
       struct stat st;

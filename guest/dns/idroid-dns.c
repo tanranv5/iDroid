@@ -13,18 +13,24 @@ extern xpc_connection_t mach_listener(const char*, dispatch_queue_t, uint64_t)
     __asm__("_xpc_connection_create_mach_service");
 
 static dispatch_queue_t state_queue;
+static dispatch_semaphore_t inflight_sem;
 static void answer(xpc_connection_t peer, xpc_object_t request, xpc_object_t active);
 
 int main(void) {
   state_queue = dispatch_queue_create("dev.idroid.dns.requests", DISPATCH_QUEUE_SERIAL);
+  inflight_sem = dispatch_semaphore_create(32);
   xpc_connection_t listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
   xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
     if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
     xpc_object_t active = xpc_dictionary_create(NULL, NULL, 0);
     xpc_connection_set_target_queue(peer, state_queue);
     xpc_connection_set_event_handler(peer, ^(xpc_object_t request) {
-      if (xpc_get_type(request) == XPC_TYPE_DICTIONARY) answer(peer, request, active);
-      else if (request == XPC_ERROR_CONNECTION_INVALID) xpc_release(active);
+      if (xpc_get_type(request) == XPC_TYPE_DICTIONARY) {
+        answer(peer, request, active);
+      } else if (xpc_get_type(request) == XPC_TYPE_ERROR) {
+        xpc_dictionary_set_bool(active, "_closed", true);
+        if (request == XPC_ERROR_CONNECTION_INVALID) xpc_release(active);
+      }
     });
     xpc_connection_resume(peer);
   });
@@ -71,8 +77,12 @@ static void answer(xpc_connection_t peer, xpc_object_t request, xpc_object_t act
   xpc_retain(peer);
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
     uint32_t addresses[16] = {0};
-    size_t len = sizeof addresses;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)host, host_len) || !addresses[0]) len = 0;
+    size_t len = 0;
+    if (dispatch_semaphore_wait(inflight_sem, dispatch_time(DISPATCH_TIME_NOW, 5ll * NSEC_PER_SEC)) == 0) {
+      len = sizeof addresses;
+      if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)host, host_len) || !addresses[0]) len = 0;
+      dispatch_semaphore_signal(inflight_sem);
+    }
     char name[256];
     snprintf(name, sizeof name, "%s%s", host, host[host_len - 1] == '.' ? "" : ".");
     xpc_object_t results = xpc_array_create(NULL, 0);
@@ -87,7 +97,8 @@ static void answer(xpc_connection_t peer, xpc_object_t request, xpc_object_t act
     dispatch_async(state_queue, ^{
       char result_key[21];
       snprintf(result_key, sizeof result_key, "%llu", (unsigned long long)req_id);
-      if (xpc_dictionary_get_value(active, result_key) == request) {
+      if (!xpc_dictionary_get_bool(active, "_closed") &&
+          xpc_dictionary_get_value(active, result_key) == request) {
         xpc_dictionary_set_value(active, result_key, NULL);
         xpc_connection_send_message(peer, event);
       }

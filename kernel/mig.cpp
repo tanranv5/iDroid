@@ -356,7 +356,16 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     case gen::MIG_semaphore_create: {
       // policy, value
       // The new right is the caller's only one: hand it over (MOVE_SEND).
-      uint32_t name = ipc::semaphore_create(arg<int32_t>(rq, 4)), disp = MACH_MSG_TYPE_MOVE_SEND;
+      int32_t policy = arg<int32_t>(rq, 0), value = arg<int32_t>(rq, 4);
+      if (value < 0 || policy < 0 || policy > 2) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = ipc::semaphore_create(value), disp = MACH_MSG_TYPE_MOVE_SEND;
+      if (!name) {
+        n = r.simple(6 /*KERN_RESOURCE_SHORTAGE*/);
+        return 0;
+      }
       n = r.ports(&name, &disp, 1);
       return 0;
     }

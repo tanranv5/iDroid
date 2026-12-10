@@ -58,7 +58,7 @@ struct Address {
     return 0;
   }
 
-  void write(void* dst, uint32_t* size) {
+  void write(void* dst, uint32_t* size, uint32_t cap) {
     if (storage.ss_family != AF_INET && storage.ss_family != AF_INET6) {
       *size = 0;
       return;
@@ -67,7 +67,7 @@ struct Address {
     auto* bytes = reinterpret_cast<uint8_t*>(&storage);
     bytes[0] = len;
     bytes[1] = family;
-    memcpy(dst, bytes, std::min(*size, len));
+    memcpy(dst, bytes, std::min(cap, len));
     *size = len;
   }
 };
@@ -126,10 +126,10 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   if (r < 0) return Sys::fail(d::err(errno));
   if (h.name) {
     peer.len = msg.msg_namelen;
-    peer.write(gp<void>(h.name), &h.name_len);
+    peer.write(gp<void>(h.name), &h.name_len, std::min(h.name_len, 28u));
   }
   h.control_len = 0;
-  h.flags = (msg.msg_flags & MSG_TRUNC) ? 0x10 : 0;
+  h.flags = ((msg.msg_flags & MSG_TRUNC) ? 0x10 : 0) | ((msg.msg_flags & MSG_CTRUNC) ? 0x20 : 0);
   memcpy(gp<void>(addr), &h, sizeof h);
   return Sys::ok(r);
 }
@@ -169,7 +169,15 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &domain_len) ||
       (domain != AF_INET && domain != AF_INET6)) {
     // The event descriptor and local socket pairs have advisory options.
-    if (get && a[3] && a[4]) memset(gp<void>(a[3]), 0, std::min(*gp<uint32_t>(a[4]), 4096u));
+    if (get && a[3] && a[4]) {
+      if (!vm::range_in_guest(a[4], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+      uint32_t cap = std::min(*gp<uint32_t>(a[4]), 4096u);
+      if (cap) {
+        if (!vm::range_in_guest(a[3], cap)) return Sys::fail(d::EFAULT_);
+        memobj::prepare_write(a[3], cap);
+        memset(gp<void>(a[3]), 0, cap);
+      }
+    }
     return Sys::ok();
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
@@ -184,6 +192,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(uint32_t)))
       return Sys::fail(d::EFAULT_);
     if (*len < sizeof(uint32_t)) return Sys::fail(d::EINVAL_);
+    memobj::prepare_write(a[3], sizeof(uint32_t));
+    memobj::prepare_write(a[4], sizeof *len);
     *len = sizeof(uint32_t);
     *gp<uint32_t>(a[3]) = kInterfaceIndex;
     return Sys::ok();
@@ -209,6 +219,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(int)))
           return Sys::fail(d::EFAULT_);
         if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
+        memobj::prepare_write(a[3], sizeof(int));
+        memobj::prepare_write(a[4], sizeof *len);
         *len = sizeof(int);
         *gp<int>(a[3]) = 1;
         return Sys::ok();
@@ -258,14 +270,17 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     *len = sizeof dtv;
     return Sys::ok();
   }
-  if (!get) return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
+  if (!get) {
+    if (a[4] && !vm::range_in_guest(a[3], a[4])) return Sys::fail(d::EFAULT_);
+    return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
+  }
   auto* len = gp<socklen_t>(a[4]);
   if (out_if || (level == SOL_SOCKET && opt == SO_ERROR)) {
     if (!vm::range_in_guest(a[4], sizeof *len) || !vm::range_in_guest(a[3], sizeof(int)))
       return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
     int value = 0;
-    *len = sizeof value;
+    socklen_t vlen = sizeof value;
     if (out_if) {
       // Network.framework associates a connected socket with its NECP path.
       sockaddr_storage peer{};
@@ -273,9 +288,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;
       else if (errno != ENOTCONN) return Sys::fail(d::err(errno));
     } else {
-      if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
+      if (getsockopt(fd, level, opt, &value, &vlen) < 0) return Sys::fail(d::err(errno));
       if (value) value = d::err(value);
     }
+    memobj::prepare_write(a[3], sizeof(int));
+    memobj::prepare_write(a[4], sizeof *len);
+    *len = vlen;
     *gp<int>(a[3]) = value;
     return Sys::ok();
   }
@@ -358,10 +376,16 @@ Sys resolve4(const uint64_t* a) {
     if (static_cast<unsigned char>(name[i]) <= ' ') return Sys::fail(d::EINVAL_);
   auto* len = gp<size_t>(a[3]);
   size_t cap = *len;
-  if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
+  if (cap && !vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
+  memobj::prepare_write(a[3], sizeof(size_t));
+  if (cap) memobj::prepare_write(a[2], cap);
+  size_t written = 0;
   *len = 0;
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return Sys::fail(d::err(errno));
+  timeval tv{5, 0};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
   sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
   char query[320];
   int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", int(a[5]), name) + 1;
@@ -373,14 +397,15 @@ Sys resolve4(const uint64_t* a) {
     // The sockaddr itself is native. No canonical name was requested.
     uint32_t present;
     struct Result { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } result;
-    while (*len + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
+    while (written + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
            recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
            ntohl(result.header[4]) == sizeof(sockaddr_in) &&
            result.addr.sin_family == AF_INET && !result.canon_len) {
-      memcpy(gp<uint8_t>(a[2]) + *len, &result.addr.sin_addr, 4);
-      *len += 4;
+      memcpy(gp<uint8_t>(a[2]) + written, &result.addr.sin_addr, 4);
+      written += 4;
     }
   }
+  *len = written;
   close(fd);
   return Sys::ok();
 }
@@ -390,6 +415,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
   switch (n) {
     case B_socket: *out = open_socket(a[0], a[1], a[2]); return true;
     case B_socketpair: {
+      if (!vm::range_in_guest(a[3], sizeof(int) * 2)) { *out = Sys::fail(d::EFAULT_); return true; }
+      memobj::prepare_write(a[3], sizeof(int) * 2);
       int pair[2];
       int domain = a[0] == 1 ? AF_UNIX : int(a[0]);
       *out = host(socketpair(domain, a[1], a[2], pair));
@@ -455,31 +482,31 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     case B_getsockname: case B_getpeername: case B_recvfrom: case B_recvfrom_nocancel: {
       bool recv = n == B_recvfrom || n == B_recvfrom_nocancel;
       uint64_t dst = a[recv ? 4 : 1], len = a[recv ? 5 : 2];
-      if ((!recv || dst) && (!vm::range_in_guest(len, 4) ||
-          !vm::range_in_guest(dst, std::min(*gp<uint32_t>(len), 28u)))) {
-        *out = Sys::fail(d::EFAULT_);
-        return true;
+      uint32_t cap = 0;
+      if (!recv || dst) {
+        if (!vm::range_in_guest(len, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+        cap = std::min(*gp<uint32_t>(len), 28u);
+        if (cap && !vm::range_in_guest(dst, cap)) { *out = Sys::fail(d::EFAULT_); return true; }
+        if (cap) memobj::prepare_write(dst, cap);
+        memobj::prepare_write(len, 4);
       }
       Address addr;
       ssize_t r;
       if (recv) {
         if (a[2] && !vm::range_in_guest(a[1], a[2])) { *out = Sys::fail(d::EFAULT_); return true; }
         if (a[2]) memobj::prepare_write(a[1], a[2]);
-        if (dst) {
-          memobj::prepare_write(dst, std::min(*gp<uint32_t>(len), 28u));
-          memobj::prepare_write(len, 4);
-        }
         r = recvfrom(fd, gp<void>(a[1]), a[2], message_flags(a[3]),
                      dst ? addr.ptr() : nullptr, dst ? &addr.len : nullptr);
       } else {
         r = n == B_getpeername ? getpeername(fd, addr.ptr(), &addr.len)
                               : getsockname(fd, addr.ptr(), &addr.len);
       }
-      if (r >= 0 && dst) addr.write(gp<void>(dst), gp<uint32_t>(len));
+      if (r >= 0 && dst) addr.write(gp<void>(dst), gp<uint32_t>(len), cap);
       *out = host(r);
       return true;
     }
     case B_sendto: case B_sendto_nocancel: {
+      if (a[2] && !vm::range_in_guest(a[1], a[2])) { *out = Sys::fail(d::EFAULT_); return true; }
       Address addr;
       int e = a[4] ? addr.read(a[4], a[5]) : 0;
       *out = e ? Sys::fail(e) : host(sendto(fd, gp<void>(a[1]), a[2], MSG_NOSIGNAL | message_flags(a[3]),

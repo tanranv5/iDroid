@@ -77,6 +77,7 @@ struct Port {
   Kind kind;
   mig::Kobj kobj;
   uint64_t kobj_data;
+  uint32_t sem_all_gen;  // bumped on semaphore_signal_all to wake current waiters without inflating count
   int32_t recv_task;    // task holding the receive right (-1: none, in transit or kernel)
   Msg* head;
   Msg* tail;
@@ -162,21 +163,33 @@ Entry* g_names_all;    // [kMaxTasks][kMaxNames], shared
 uint32_t* g_rev_all;   // [kMaxTasks][kMaxPorts]: port id -> name index of its send/receive entry
 int g_task = -1;       // this process's task
 
-// Collects futex words to wake AFTER g->lock is released so SYS_futex(FUTEX_WAKE) never
-// runs inside the global critical section and woken threads don't convoy onto g->lock.
+// Collects futex words to wake and IOSurfaces to release AFTER g->lock is released so
+// SYS_futex(FUTEX_WAKE) and blocking GPU surface_gone calls never run inside the global
+// Mach IPC critical section.
 struct WakeBatch {
   static constexpr int kMax = 32;
   std::atomic<uint32_t>* addrs[kMax];
   int n = 0;
+  uint32_t gone_surfaces_inline[8];
+  int n_gone_inline = 0;
+  std::vector<uint32_t> gone_surfaces_extra;
   void push(std::atomic<uint32_t>* w) {
     for (int i = 0; i < n; ++i)
       if (addrs[i] == w) return;
     if (n < kMax) addrs[n++] = w;
     else shm::futex_wake_all(w);
   }
+  void push_surface(uint32_t id) {
+    if (n_gone_inline < 8) gone_surfaces_inline[n_gone_inline++] = id;
+    else gone_surfaces_extra.push_back(id);
+  }
   void flush() {
     for (int i = 0; i < n; ++i) shm::futex_wake_all(addrs[i]);
     n = 0;
+    for (int i = 0; i < n_gone_inline; ++i) iosurface::port_gone(gone_surfaces_inline[i]);
+    n_gone_inline = 0;
+    for (uint32_t id : gone_surfaces_extra) iosurface::port_gone(id);
+    gone_surfaces_extra.clear();
   }
 };
 thread_local WakeBatch* g_wakes = nullptr;
@@ -474,7 +487,11 @@ void drop_send(uint32_t id) {
     }
     if (p.used && p.kind == Kind::kKobj && handle_object(p.kobj)) {
       if (p.kobj == mig::Kobj::kMemEntry && p.alive) memobj::port_gone(p.kobj_data);
-      if (p.kobj == mig::Kobj::kIoSurface && p.alive) iosurface::port_gone(static_cast<uint32_t>(p.kobj_data));
+      if (p.kobj == mig::Kobj::kIoSurface && p.alive) {
+        uint32_t sid = static_cast<uint32_t>(p.kobj_data);
+        if (g_wakes) g_wakes->push_surface(sid);
+        else iosurface::port_gone(sid);
+      }
       // A shared event's port of the GPU's: its name goes with it.
       if (p.kobj == mig::Kobj::kIoConnect && p.alive && (p.kobj_data & gpu::kEventPortTag))
         gpu::event_port_gone(p.kobj_data & ~gpu::kEventPortTag);
@@ -1545,14 +1562,15 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
 // WebKit passes semaphore send rights between WebContent and the GPU process.
 // Keep the count on their shared port and use its normal wait and death notifications.
 uint32_t semaphore_create(int32_t value) {
-  return kobject_port(mig::Kobj::kSemaphore, value);
+  if (value < 0) return 0;
+  return kobject_port(mig::Kobj::kSemaphore, static_cast<uint64_t>(value));
 }
 
 static Port* semaphore_port(uint32_t name) {
   Entry* e = entry(name);
   if (!e || !e->send_urefs || e->port == kDead) return nullptr;
   Port& p = g->ports[e->port];
-  return p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
+  return p.used && p.alive && p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
 }
 
 uint64_t semaphore_destroy(uint32_t name) {
@@ -1570,37 +1588,68 @@ uint64_t semaphore_signal(uint32_t name, bool all) {
   IpcHold h;
   Port* p = semaphore_port(name);
   if (!p) return 15;  // KERN_INVALID_NAME
-  p->kobj_data += all ? p->waiters.load() : 1;
+  if (all) ++p->sem_all_gen;
+  else ++p->kobj_data;
   wake(p - g->ports);
   return 0;
 }
 
-uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+static uint64_t semaphore_wait_impl(uint32_t wait_name, uint32_t signal_name, bool do_signal, int64_t timeout_ns) {
   auto now = [] {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000000000ll + t.tv_nsec;
   };
   int64_t deadline = timeout_ns < 0 ? 0 : now() + timeout_ns;
+  bool first = true;
+  uint32_t waited_port = 0;
+  uint32_t start_all_gen = 0;
   while (true) {
     Port* p;
     uint32_t seq;
     int64_t left = -1;
     {
       IpcHold h;
-      p = semaphore_port(name);
-      if (!p) return 15;
+      if (first && do_signal) {
+        Port* sp = semaphore_port(signal_name);
+        if (!sp) return 15;  // KERN_INVALID_NAME
+        p = semaphore_port(wait_name);
+        if (!p) return 15;
+        ++sp->kobj_data;
+        wake(sp - g->ports);
+      } else {
+        p = semaphore_port(wait_name);
+      }
+      if (!p) return first ? 15 : 37;  // KERN_INVALID_NAME : KERN_TERMINATED
+      uint32_t pid = static_cast<uint32_t>(p - g->ports);
+      if (first) {
+        waited_port = pid;
+        start_all_gen = p->sem_all_gen;
+        first = false;
+      } else if (pid != waited_port) {
+        return 37;  // KERN_TERMINATED
+      } else if (p->sem_all_gen != start_all_gen) {
+        return 0;   // woken by semaphore_signal_all
+      }
       if (p->kobj_data) {
         --p->kobj_data;
         return 0;
       }
-      if (timeout_ns >= 0 && (left = deadline - now()) <= 0) return 49;
+      if (timeout_ns >= 0 && (left = deadline - now()) <= 0) return 49;  // KERN_OPERATION_TIMED_OUT
       seq = p->seq.load();
       p->waiters.fetch_add(1);
     }
     shm::wait(&p->seq, seq, left);
     p->waiters.fetch_sub(1);
   }
+}
+
+uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+  return semaphore_wait_impl(name, 0, false, timeout_ns);
+}
+
+uint64_t semaphore_wait_signal(uint32_t wait_name, uint32_t signal_name, int64_t timeout_ns) {
+  return semaphore_wait_impl(wait_name, signal_name, true, timeout_ns);
 }
 
 uint32_t port_allocate(uint32_t right) {

@@ -64,34 +64,51 @@ final class Gpu {
                         .directory(dir)
                         .redirectErrorStream(true)
                         .redirectOutput(log);
-                b.environment().put("HOME", dir.getPath());
-                b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
-                if (loader != null) {
-                    b.environment().put("IDROID_VULKAN_LOADER", loader);
-                    // Disable Turnip UBWC on Android AImageReader swapchain buffers to avoid
-                    // top-band stripe corruption and flickering on Adreno 7xx (e.g. A740).
-                    b.environment().put("TU_DEBUG", "noubwc");
-                    Log.i(TAG, "retrying GPU host with Mesa Turnip");
-                }
-                for (String kv : Kernel.lines(new File(home, "gpu-host.env"))) {
-                    int eq = kv.indexOf('=');
-                    if (eq > 0) b.environment().put(kv.substring(0, eq), kv.substring(eq + 1));
-                }
-                Process p = b.start();
-                for (int i = 0; i < 150 && p.isAlive(); i++) {
+                configureEnv(b, dir, home, loader);
+                if (loader != null) Log.i(TAG, "retrying GPU host with Mesa Turnip");
+                Process p = null;
+                boolean started = false;
+                try {
+                    p = b.start();
+                    for (int i = 0; i < 150 && p.isAlive(); i++) {
+                        if (says(log, "listening on")) {
+                            Log.i(TAG, loader != null ? "the GPU's host is up (Turnip)" : "the GPU's host is up");
+                            started = true;
+                            return options(c);
+                        }
+                        Thread.sleep(100);
+                    }
                     if (says(log, "listening on")) {
                         Log.i(TAG, loader != null ? "the GPU's host is up (Turnip)" : "the GPU's host is up");
+                        started = true;
                         return options(c);
                     }
-                    Thread.sleep(100);
+                } finally {
+                    if (p != null && !started && !stopAttempt(p)) {
+                        Log.w(TAG, "GPU host attempt did not exit cleanly");
+                    }
                 }
-                if (!stopAttempt(p)) break;
             }
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "no GPU's host: drawing on the CPU", e);
         }
         return Collections.emptyList();
+    }
+
+    private static void configureEnv(ProcessBuilder b, File dir, File home, String loader) {
+        b.environment().put("HOME", dir.getPath());
+        b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+        if (loader != null) {
+            b.environment().put("IDROID_VULKAN_LOADER", loader);
+            // Disable Turnip UBWC on Android AImageReader swapchain buffers to avoid
+            // top-band stripe corruption and flickering on Adreno 7xx (e.g. A740).
+            b.environment().put("TU_DEBUG", "noubwc");
+        }
+        for (String kv : Kernel.lines(new File(home, "gpu-host.env"))) {
+            int eq = kv.indexOf('=');
+            if (eq > 0) b.environment().put(kv.substring(0, eq), kv.substring(eq + 1));
+        }
     }
 
     private static boolean hasTurnip(String libs) {
@@ -113,7 +130,7 @@ final class Gpu {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
         if (!host.exists()) return Probe.NO_HOST;
-        File dir = new File(Kernel.home(c), "gpu"), log = new File(Kernel.home(c), "gpu-probe.log");
+        File home = Kernel.home(c), dir = new File(home, "gpu"), log = new File(home, "gpu-probe.log");
         new File(dir, "tmp").mkdirs();
         String[] loaders = hasTurnip(libs) ? new String[]{null, libs + "/libvulkan_turnip.so"} : new String[]{null};
         for (String loader : loaders) {
@@ -124,12 +141,7 @@ final class Gpu {
                         .directory(dir)
                         .redirectErrorStream(true)
                         .redirectOutput(log);
-                b.environment().put("HOME", dir.getPath());
-                b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
-                if (loader != null) {
-                    b.environment().put("IDROID_VULKAN_LOADER", loader);
-                    b.environment().put("TU_DEBUG", "noubwc");
-                }
+                configureEnv(b, dir, home, loader);
                 p = b.start();
                 for (int i = 0; i < 150 && p.isAlive(); i++) {
                     if (says(log, "listening on")) return Probe.YES;

@@ -154,7 +154,12 @@ final class Kernel {
                     break;
                 }
             }
-            if (new File("/proc/" + pid).exists()) android.os.Process.killProcess(pid);
+            try {
+                String exe = Os.readlink("/proc/" + pid + "/exe");
+                if (exe.endsWith("/" + Gpu.HOST)) android.os.Process.killProcess(pid);
+            } catch (ErrnoException x) {
+                // already gone or recycled
+            }
         }
     }
 

@@ -467,6 +467,9 @@ func ensureOwnJobs(root string) error {
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("stat idroid-dns: %w", err)
+	}
 	if err == nil && services != nil {
 		job := map[string]any{
 			"Label":            "dev.idroid.dns",

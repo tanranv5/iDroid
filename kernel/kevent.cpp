@@ -108,6 +108,7 @@ struct Kq {
 
 constexpr int kMaxKnotes = 16384;
 constexpr int kMaxKqs = 4096;
+constexpr int kFdGenMax = 4096;
 constexpr int kWlHash = 8192;  // power of 2, >= 2 * kMaxKqs
 constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_WL_SYNC_WAKE = 0x8,
                    NOTE_WL_END_OWNERSHIP = 0x20, NOTE_WL_DISCOVER_OWNER = 0x80,
@@ -116,6 +117,7 @@ constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_W
 // thundering-herding every thread sleeping on any workloop in the process.
 std::atomic<uint32_t> g_wl_seq[kMaxKnotes];
 uint32_t g_wl_waiters[kMaxKnotes];
+uint32_t g_fd_gen[kFdGenMax];
 Knote g_knotes[kMaxKnotes];
 // One past the highest knote slot this process has used (slots are handed out lowest
 // first, so the used ones sit at the bottom): what a scan of the table has to cover. The
@@ -309,8 +311,10 @@ uint32_t epoll_events(const Knote& k) {
 // epoll has one registration per fd. Network.framework watches the same socket
 // for incoming data and completion of a nonblocking connect at the same time.
 void update_epoll(int fd) {
+  if (fd < 0) return;
   epoll_event ev{};
-  ev.data.fd = fd;
+  uint32_t gen = (fd < kFdGenMax) ? g_fd_gen[fd] : 0;
+  ev.data.u64 = (static_cast<uint64_t>(gen) << 32) | static_cast<uint32_t>(fd);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
     if (!k.used || !k.in_epoll || k.kev.ident != uint64_t(fd)) continue;
@@ -331,7 +335,9 @@ void* epoll_main(void*) {
     if (n < 0) continue;
     KevHold h;
     for (int i = 0; i < n; ++i) {
-      int fd = evs[i].data.fd;
+      int fd = static_cast<int>(static_cast<uint32_t>(evs[i].data.u64));
+      uint32_t gen = static_cast<uint32_t>(evs[i].data.u64 >> 32);
+      if (fd < 0 || (fd < kFdGenMax && gen != g_fd_gen[fd])) continue;
       uint32_t events = evs[i].events;
       for (int j = 0; j < g_knote_end; ++j) {
         auto& k = g_knotes[j];
@@ -726,7 +732,18 @@ int apply(int kq, const Kev& c) {
   if (c.flags & EV_ADD) {
     k.kev.udata = c.udata;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & EV_EOF) | c.flags);
-    if (c.filter == EVFILT_SOCK) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_SOCK) {
+      k.kev.fflags = c.fflags;
+      int sfd = static_cast<int>(k.kev.ident);
+      if (k.in_epoll) {
+        k.in_epoll = epoll_events(k) != 0;
+        update_epoll(sfd);
+      } else if (epoll_events(k)) {
+        sockaddr_storage peer{};
+        socklen_t plen = sizeof peer;
+        if (getpeername(sfd, reinterpret_cast<sockaddr*>(&peer), &plen) == 0) epoll_arm(i);
+      }
+    }
     if (c.filter == EVFILT_MACHPORT) {
       k.kev.fflags = c.fflags;
       k.kev.ext[0] = c.ext[0];
@@ -799,12 +816,18 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       int avail = 0;
       if (k.kev.filter == EVFILT_READ) {
         ioctl(fd, FIONREAD, &avail);
+      } else if (k.kev.flags & EV_EOF) {
+        avail = 0;
       } else {
-        int sndbuf = 0, outq = 0;
-        socklen_t sl = sizeof sndbuf;
+        int sndbuf = 0, outq = 0, serr = 0;
+        socklen_t sl = sizeof sndbuf, el = sizeof serr;
         if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &sl) == 0 && sndbuf > 0) {
-          ioctl(fd, TIOCOUTQ, &outq);
-          avail = sndbuf > outq ? sndbuf - outq : 4096;
+          if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &serr, &el) == 0 && serr != 0) {
+            avail = 0;
+          } else {
+            ioctl(fd, TIOCOUTQ, &outq);
+            avail = sndbuf > outq ? sndbuf - outq : 0;
+          }
         } else {
           avail = 65536;
         }
@@ -1316,8 +1339,26 @@ void socket_connecting(int fd) {
   update_epoll(fd);
 }
 
+void fd_closed(int fd) {
+  if (fd < 0) return;
+  KevHold h;
+  if (fd < kFdGenMax) ++g_fd_gen[fd];
+  if (g_epoll >= 0) epoll_ctl(g_epoll, EPOLL_CTL_DEL, fd, nullptr);
+  for (int i = 0; i < g_knote_end; ++i) {
+    auto& k = g_knotes[i];
+    if (!k.used || k.kev.ident != uint64_t(fd)) continue;
+    if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK) continue;
+    k.in_epoll = false;
+    k.enabled = false;
+    k.active = false;
+    k.dying = true;
+    if (!k.busy) detach_knote(i);
+  }
+}
+
 void reset_after_fork() {
   new (&g_lock) Lock();
+  memset(g_fd_gen, 0, sizeof g_fd_gen);
   g_kev_wakes = nullptr;
   g_busy_waiters = 0;
   // Only what the parent used is written: the tables are megabytes, and a page that is
