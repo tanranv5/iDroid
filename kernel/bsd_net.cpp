@@ -89,8 +89,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     uint32_t control_len, flags;
   };
   if (!vm::range_in_guest(addr, sizeof(Header))) return Sys::fail(d::EFAULT_);
-  if (receive) memobj::prepare_write(addr, sizeof(Header));
-  auto& h = *gp<Header>(addr);
+  Header h;
+  memcpy(&h, gp<void>(addr), sizeof h);
   if (h.count < 0 || h.count > 1024) return Sys::fail(d::EINVAL_);
   const uint64_t iov_addr = reinterpret_cast<uint64_t>(h.iov);
   if (h.count && !vm::range_in_guest(iov_addr, static_cast<size_t>(h.count) * sizeof(iovec)))
@@ -121,6 +121,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (h.control_len) return Sys::fail(d::ENOTSUP_);
     return host(sendmsg(fd, &msg, flags | MSG_NOSIGNAL));
   }
+  memobj::prepare_write(addr, sizeof(Header));
   ssize_t r = recvmsg(fd, &msg, flags);
   if (r < 0) return Sys::fail(d::err(errno));
   if (h.name) {
@@ -129,6 +130,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   }
   h.control_len = 0;
   h.flags = (msg.msg_flags & MSG_TRUNC) ? 0x10 : 0;
+  memcpy(gp<void>(addr), &h, sizeof h);
   return Sys::ok(r);
 }
 
@@ -277,7 +279,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     *gp<int>(a[3]) = value;
     return Sys::ok();
   }
-  return host(getsockopt(fd, level, opt, gp<void>(a[3]), len));
+  if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
+  socklen_t capacity = *len;
+  if (capacity && !vm::range_in_guest(a[3], capacity)) return Sys::fail(d::EFAULT_);
+  if (capacity) memobj::prepare_write(a[3], capacity);
+  memobj::prepare_write(a[4], sizeof(socklen_t));
+  if (getsockopt(fd, level, opt, gp<void>(a[3]), &capacity) < 0) return Sys::fail(d::err(errno));
+  *len = capacity;
+  return Sys::ok();
 }
 
 // A UDP connect selects a route without sending any packets.
@@ -429,7 +438,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         }
         if (a[7]) {
           memobj::prepare_write(a[7], sizeof(uint32_t));
-          *gp<uint32_t>(a[7]) = 0;
+          *gp<uint32_t>(a[7]) = 1;  // single TCP/UDP connection
         }
       }
       return true;
@@ -454,12 +463,14 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address addr;
       ssize_t r;
       if (recv) {
-        auto receive = [&] {
-          return recvfrom(fd, gp<void>(a[1]), a[2], message_flags(a[3]),
-                          dst ? addr.ptr() : nullptr, dst ? &addr.len : nullptr);
-        };
-        r = receive();
-        if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+        if (a[2] && !vm::range_in_guest(a[1], a[2])) { *out = Sys::fail(d::EFAULT_); return true; }
+        if (a[2]) memobj::prepare_write(a[1], a[2]);
+        if (dst) {
+          memobj::prepare_write(dst, std::min(*gp<uint32_t>(len), 28u));
+          memobj::prepare_write(len, 4);
+        }
+        r = recvfrom(fd, gp<void>(a[1]), a[2], message_flags(a[3]),
+                     dst ? addr.ptr() : nullptr, dst ? &addr.len : nullptr);
       } else {
         r = n == B_getpeername ? getpeername(fd, addr.ptr(), &addr.len)
                               : getsockname(fd, addr.ptr(), &addr.len);

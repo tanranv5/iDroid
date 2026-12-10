@@ -459,7 +459,7 @@ void kill_port(uint32_t id, bool wake_self = true);
 bool handle_object(mig::Kobj k) {
   return k == mig::Kobj::kIoObject || k == mig::Kobj::kIoIterator || k == mig::Kobj::kIoConnect ||
          k == mig::Kobj::kIoMain || k == mig::Kobj::kMemEntry || k == mig::Kobj::kIoSurface ||
-         k == mig::Kobj::kVoucher;
+         k == mig::Kobj::kVoucher || k == mig::Kobj::kSemaphore;
 }
 
 void drop_send(uint32_t id) {

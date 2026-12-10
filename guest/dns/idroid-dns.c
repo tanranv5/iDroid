@@ -12,14 +12,19 @@
 extern xpc_connection_t mach_listener(const char*, dispatch_queue_t, uint64_t)
     __asm__("_xpc_connection_create_mach_service");
 
-static void answer(xpc_connection_t peer, xpc_object_t request);
+static dispatch_queue_t state_queue;
+static void answer(xpc_connection_t peer, xpc_object_t request, xpc_object_t active);
 
 int main(void) {
+  state_queue = dispatch_queue_create("dev.idroid.dns.requests", DISPATCH_QUEUE_SERIAL);
   xpc_connection_t listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
   xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
     if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
+    xpc_object_t active = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_connection_set_target_queue(peer, state_queue);
     xpc_connection_set_event_handler(peer, ^(xpc_object_t request) {
-      if (xpc_get_type(request) == XPC_TYPE_DICTIONARY) answer(peer, request);
+      if (xpc_get_type(request) == XPC_TYPE_DICTIONARY) answer(peer, request, active);
+      else if (request == XPC_ERROR_CONNECTION_INVALID) xpc_release(active);
     });
     xpc_connection_resume(peer);
   });
@@ -41,13 +46,18 @@ static void add_record(xpc_object_t results, const char* name, int type, const v
   xpc_release(rr);
 }
 
-static void answer(xpc_connection_t peer, xpc_object_t request) {
+static void answer(xpc_connection_t peer, xpc_object_t request, xpc_object_t active) {
   const char* command = xpc_dictionary_get_string(request, "command");
   xpc_object_t params = xpc_dictionary_get_value(request, "params");
   const char* host = params && xpc_get_type(params) == XPC_TYPE_DICTIONARY ?
       xpc_dictionary_get_string(params, "hostname") : NULL;
   size_t host_len = host ? strlen(host) : 0;
   int lookup = command && !strcmp(command, "getaddrinfo") && host_len && host_len <= 254;
+  uint64_t req_id = xpc_dictionary_get_uint64(request, "id");
+  char key[21];
+  snprintf(key, sizeof key, "%llu", (unsigned long long)req_id);
+  if (command && !strcmp(command, "stop")) xpc_dictionary_set_value(active, key, NULL);
+  if (lookup) xpc_dictionary_set_value(active, key, request);
   xpc_object_t reply = xpc_dictionary_create_reply(request);
   if (reply) {
     xpc_dictionary_set_int64(reply, "error", lookup || (command && !strcmp(command, "stop")) ? 0 : -65544);
@@ -55,18 +65,16 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
     xpc_release(reply);
   }
   if (!lookup) return;
-  uint64_t req_id = xpc_dictionary_get_uint64(request, "id");
   int want_https = xpc_dictionary_get_value(params, "service_scheme") != NULL;
-  char* host_copy = strdup(host);
-  if (!host_copy) return;
+  xpc_retain(request);
+  xpc_retain(active);
   xpc_retain(peer);
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
     uint32_t addresses[16] = {0};
     size_t len = sizeof addresses;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &len, host_copy, host_len) || !addresses[0]) len = 0;
+    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)host, host_len) || !addresses[0]) len = 0;
     char name[256];
-    snprintf(name, sizeof name, "%s%s", host_copy, host_copy[host_len - 1] == '.' ? "" : ".");
-    free(host_copy);
+    snprintf(name, sizeof name, "%s%s", host, host[host_len - 1] == '.' ? "" : ".");
     xpc_object_t results = xpc_array_create(NULL, 0);
     if (want_https) add_record(results, name, 65, NULL);
     add_record(results, name, 28, NULL);
@@ -75,9 +83,18 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
     xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(event, "id", req_id);
     xpc_dictionary_set_value(event, "results", results);
-    xpc_connection_send_message(peer, event);
     xpc_release(results);
-    xpc_release(event);
-    xpc_release(peer);
+    dispatch_async(state_queue, ^{
+      char result_key[21];
+      snprintf(result_key, sizeof result_key, "%llu", (unsigned long long)req_id);
+      if (xpc_dictionary_get_value(active, result_key) == request) {
+        xpc_dictionary_set_value(active, result_key, NULL);
+        xpc_connection_send_message(peer, event);
+      }
+      xpc_release(event);
+      xpc_release(request);
+      xpc_release(active);
+      xpc_release(peer);
+    });
   });
 }

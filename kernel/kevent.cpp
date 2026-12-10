@@ -82,7 +82,7 @@ struct Knote {
   bool busy;                  // being produced (g_lock may be dropped meanwhile)
   bool dying;                 // being dropped (g_lock may be dropped meanwhile)
   bool defer_delete;          // a delete was answered EINPROGRESS (the owner acknowledges)
-  bool sock_connected;        // EVFILT_SOCK: NOTE_CONNECTED already delivered (stop watching EPOLLOUT)
+  uint32_t sock_seen;         // EVFILT_SOCK: NOTE_* observed since last connect
   uint32_t wait_token;        // a SYNC_WAIT knote: its waiter's token (0 once the slot is reused)
   uint32_t delivered;         // events handed out (diagnostics)
   uint32_t activations;       // activate() calls: tells one that came while g_lock was dropped
@@ -295,9 +295,12 @@ uint32_t epoll_events(const Knote& k) {
   if (k.kev.filter == EVFILT_READ) return EPOLLIN | EPOLLRDHUP;
   if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
   if (k.kev.filter == EVFILT_SOCK) {
+    if (k.sock_seen & 0x1000) return 0;
+    uint32_t pending = k.kev.fflags & ~k.sock_seen;
     uint32_t ev = 0;
-    if (!k.sock_connected && (k.kev.fflags & 0x800)) ev |= EPOLLOUT;  // NOTE_CONNECTED
-    if (k.kev.fflags & 0x7000) ev |= EPOLLRDHUP;  // NOTE_DISCONNECTED | NOTE_CONNRESET | NOTE_READCLOSED
+    if (pending & 0x800) ev |= EPOLLOUT;   // NOTE_CONNECTED
+    if (pending & 0x4000) ev |= EPOLLRDHUP;  // NOTE_READCLOSED
+    if (pending & 0x3000) ev |= EPOLLET;   // EPOLLERR | EPOLLHUP reported implicitly
     return ev;
   }
   return EPOLLOUT;
@@ -340,10 +343,12 @@ void* epoll_main(void*) {
           if (events & EPOLLERR) fired |= 0x1000 | 0x2000;
           if (events & EPOLLHUP) fired |= 0x1000;
           if (events & EPOLLRDHUP) fired |= 0x4000;
-          if (!fired && !k.sock_connected && (events & EPOLLOUT)) fired |= 0x800;
-          fired &= k.kev.fflags;
+          if (!(events & (EPOLLERR | EPOLLHUP)) && (events & EPOLLOUT)) fired |= 0x800;
+          uint32_t fresh = fired & ~k.sock_seen;
+          k.sock_seen |= fired;
+          fired = fresh & k.kev.fflags;
+          if (!epoll_events(k)) k.in_epoll = false;
           if (!fired) continue;
-          if (fired & 0x800) k.sock_connected = true;
           k.in_epoll = false;
           k.fired = fired;
         } else {
@@ -684,7 +689,7 @@ int apply(int kq, const Kev& c) {
         sockaddr_storage peer{};
         socklen_t plen = sizeof peer;
         if (getpeername(static_cast<int>(c.ident), reinterpret_cast<sockaddr*>(&peer), &plen) == 0) {
-          k.sock_connected = !(c.fflags & 0x800);
+          if (!(c.fflags & 0x800)) k.sock_seen |= 0x800;
           if (epoll_events(k)) epoll_arm(i);
         }
         break;
@@ -1304,8 +1309,11 @@ void socket_connecting(int fd) {
   KevHold h;
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
-    if (k.used && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);
+    if (!k.used || k.kev.ident != uint64_t(fd) || k.kev.filter != EVFILT_SOCK) continue;
+    k.sock_seen = 0;
+    k.in_epoll = epoll_events(k) != 0;
   }
+  update_epoll(fd);
 }
 
 void reset_after_fork() {

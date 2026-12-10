@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // WebKit wakes a renderer in another task using a transferred semaphore.
 #include <mach/mach.h>
 #include <mach/semaphore.h>
